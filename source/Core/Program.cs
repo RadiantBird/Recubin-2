@@ -1,0 +1,77 @@
+using SDL3;
+using System.Numerics;
+
+// "Unlock the Dreams"
+// @RadiantBird presents
+// Recubin 2
+
+namespace Recubin;
+
+internal static class Program {
+    public static int Main(string[] args) {
+        try {
+            var workspace = new Workspace();
+            var floor = new Cube {
+                Name = "Floor", Position = new Vector3(0, -1, 0), Size = new Vector3(40, 2, 30),
+                Color = new Color3(0.45f, 0.5f, 0.45f), Anchored = true, Parent = workspace
+            };
+            var block = new Cube {
+                Name = "Block", Position = new Vector3(-8, 10, 0), Size = new Vector3(3, 3, 3),
+                Color = new Color3(0.9f, 0.25f, 0.2f), Parent = workspace
+            };
+            var ball = new Cube {
+                Name = "Ball", Shape = Cube.CubeType.Ball, Position = new Vector3(-4, 14, 0), Size = new Vector3(3, 3, 3),
+                Color = new Color3(0.2f, 0.5f, 0.95f), Parent = workspace
+            };
+            var cylinder = new Cube {
+                Name = "Cylinder", Shape = Cube.CubeType.Cylinder, Position = new Vector3(0, 18, 0), Size = new Vector3(3, 4, 3),
+                Color = new Color3(0.95f, 0.75f, 0.2f), Parent = workspace
+            };
+            var wedge = new Cube {
+                Name = "Wedge", Shape = Cube.CubeType.Wedge, Position = new Vector3(4, 12, 0), Size = new Vector3(3, 3, 3),
+                Color = new Color3(0.8f, 0.35f, 0.85f), Parent = workspace
+            };
+            var corner = new Cube {
+                Name = "CornerWedge", Shape = Cube.CubeType.CornerWedge, Position = new Vector3(8, 16, 0), Size = new Vector3(3, 3, 3),
+                Color = new Color3(0.25f, 0.85f, 0.55f), Parent = workspace
+            };
+            var camera = new Camera();
+            camera.Position = new Vector3(18, 17, 32);
+            var initialView = Matrix4x4.CreateLookAt(camera.Position, new Vector3(0, 6, 0), Vector3.UnitY);
+            Matrix4x4.Invert(initialView, out Matrix4x4 cameraWorld);
+            var cameraTransform = camera.CFrame;
+            cameraTransform.Rotation = Quaternion.CreateFromRotationMatrix(cameraWorld);
+            camera.CFrame = cameraTransform;
+            camera.LocalRotationOption.Y = false;
+            var character = new Model { Name = "Character", Parent = workspace };
+            var root = new Cube {
+                Name = "Root", Position = new Vector3(0, 4, 8), Size = new Vector3(2, 4, 2),
+                Color = new Color3(0.95f, 0.55f, 0.15f), Parent = character
+            };
+            character.PrimaryCube = root;
+            var humanoid = new Humanoid { Name = "Humanoid", Parent = character };
+            camera.Mode = CameraMode.Character;
+            var user = new User(camera) { Character = character };
+            using var physics = new PhysicsEngine(workspace);
+            using var renderer = new RenderEngine(workspace, camera);
+            renderer.init();
+
+            ulong previousPhysicsTicks = SDL.GetTicks();
+            while (renderer.pollEvents()) {
+                ulong physicsTicks = SDL.GetTicks();
+                user.UpdateCharacter(physics);
+                physics.Update(MathF.Min((physicsTicks - previousPhysicsTicks) / 1000f, 0.1f));
+                previousPhysicsTicks = physicsTicks;
+                user.receiveContol(renderer.Window, physics);
+                if (user.Camera != null) renderer.Camera = user.Camera;
+                renderer.draw();
+            }
+
+            return 0;
+        }
+        catch (Exception ex) {
+            Console.Error.WriteLine(ex);
+            return 1;
+        }
+    }
+}

@@ -2,7 +2,16 @@ using System.Numerics;
 
 namespace Recubin;
 
-internal partial class Cube {
+internal class Cube : BaseCube {
+    public enum CubeType {
+        Block,
+        Ball,
+        Cylinder,
+        Wedge,
+        CornerWedge
+    }
+    public CubeType Shape = CubeType.Block;
+
     internal readonly record struct Vertex(Vector3 Position, Vector3 Normal, Vector2 UV);
     internal readonly record struct MeshData(Vertex[] Vertices, int[] Indices);
 

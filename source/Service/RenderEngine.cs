@@ -1,0 +1,227 @@
+using Bgfx.Net;
+using Graphics = Bgfx.Net.Bgfx;
+using SDL3;
+using System.Numerics;
+
+namespace Recubin;
+
+internal unsafe class RenderEngine : Service, IDisposable {
+    private readonly Workspace workspace;
+    public Camera Camera { get; set; }
+    private readonly List<Cube> cubes = new();
+    private bool cacheDirty = true;
+
+    public RenderEngine(Workspace workspace, Camera camera) {
+        this.workspace = workspace;
+        Camera = camera;
+        Instance.TreeChanged += OnTreeChanged;
+    }
+
+    private void OnTreeChanged(Instance? oldParent, Instance? newParent) {
+        for (Instance? node = oldParent; node != null; node = node.Parent) {
+            if (node == workspace) { cacheDirty = true; return; }
+        }
+        for (Instance? node = newParent; node != null; node = node.Parent) {
+            if (node == workspace) { cacheDirty = true; return; }
+        }
+    }
+
+    private void RefreshCubes(Instance node) {
+        if (node is Cube cube) cubes.Add(cube);
+        foreach (Instance child in node.Children.Values) RefreshCubes(child);
+    }
+
+    private readonly Dictionary<Cube.CubeType, (VertexBufferHandle Vertex, IndexBufferHandle Index)> meshes = new();
+    private UniformHandle colorUniform;
+    private bool colorUniformInitialized;
+    private ProgramHandle program;
+    private bool programInitialized;
+
+    private (VertexBufferHandle Vertex, IndexBufferHandle Index) GetMesh(Cube.CubeType type) {
+        if (meshes.TryGetValue(type, out var existing)) return existing;
+        var mesh = Cube.GenerateMesh(type);
+        var indices = Array.ConvertAll(mesh.Indices, index => checked((ushort)index));
+        var layout = default(VertexLayout);
+        Graphics.VertexLayoutBegin(&layout, RendererType.Direct3D12);
+        Graphics.VertexLayoutAdd(&layout, Attrib.Position, 3, AttribType.Float, false, false);
+        Graphics.VertexLayoutAdd(&layout, Attrib.Normal, 3, AttribType.Float, false, false);
+        Graphics.VertexLayoutAdd(&layout, Attrib.TexCoord0, 2, AttribType.Float, false, false);
+        Graphics.VertexLayoutEnd(&layout);
+        VertexBufferHandle vertex;
+        IndexBufferHandle index;
+        fixed (Cube.Vertex* data = mesh.Vertices) {
+            vertex = Graphics.CreateVertexBuffer(Graphics.Copy(data, (uint)(mesh.Vertices.Length * sizeof(Cube.Vertex))), &layout, 0);
+        }
+        fixed (ushort* data = indices) {
+            index = Graphics.CreateIndexBuffer(Graphics.Copy(data, (uint)(indices.Length * sizeof(ushort))), 0);
+        }
+        meshes.Add(type, (vertex, index));
+        return (vertex, index);
+    }
+
+    private static ShaderHandle LoadShader(string name) {
+        byte[] data = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "shaders", name));
+        fixed (byte* bytes = data) {
+            return Graphics.CreateShader(Graphics.Copy(bytes, (uint)data.Length));
+        }
+    }
+
+    private IntPtr window;
+    public IntPtr Window => window;
+    private bool sdlInitialized;
+    private bool bgfxInitialized;
+    private bool drawable;
+    private SwapChain swapChain;
+
+    public void init() {
+        if (!OperatingSystem.IsWindows()) {
+            throw new PlatformNotSupportedException("The SDL3/bgfx window integration currently supports Windows only.");
+        }
+        if (!SDL.Init(SDL.InitFlags.Video)) {
+            throw new InvalidOperationException($"SDL initialization failed: {SDL.GetError()}");
+        }
+        sdlInitialized = true;
+
+        window = SDL.CreateWindow("Recubin 2", 1280, 720, SDL.WindowFlags.Resizable);
+        if (window == IntPtr.Zero) {
+            throw new InvalidOperationException($"Window creation failed: {SDL.GetError()}");
+        }
+        uint properties = SDL.GetWindowProperties(window);
+        IntPtr hwnd = SDL.GetPointerProperty(properties, "SDL.window.win32.hwnd", IntPtr.Zero);
+        if (hwnd == IntPtr.Zero) {
+            throw new InvalidOperationException($"Could not get the native window handle: {SDL.GetError()}");
+        }
+        if (!SDL.GetWindowSizeInPixels(window, out int width, out int height) || width <= 0 || height <= 0) {
+            throw new InvalidOperationException($"Could not get the window size: {SDL.GetError()}");
+        }
+        if (width > ushort.MaxValue || height > ushort.MaxValue) {
+            throw new InvalidOperationException("The window is too large for a bgfx view.");
+        }
+
+        var settings = default(Init);
+        Graphics.InitCtor(&settings);
+        settings.Type = RendererType.Direct3D12;
+        settings.Fallback = 0;
+        settings.SwapChain.Nwh = (void*)hwnd;
+        settings.SwapChain.Width = (uint)width;
+        settings.SwapChain.Height = (uint)height;
+        settings.Reset = (uint)ResetFlags.Vsync;
+        if (!Graphics.Init(&settings)) {
+            throw new InvalidOperationException("bgfx D3D12 initialization failed.");
+        }
+        bgfxInitialized = true;
+        swapChain = settings.SwapChain;
+        drawable = true;
+        Graphics.SetViewClear(0, (ushort)(ClearFlags.Color | ClearFlags.Depth), 0x303080ff, 1.0f, 0);
+        var vertexShader = LoadShader("vs_cube.bin");
+        var fragmentShader = LoadShader("fs_cube.bin");
+        program = Graphics.CreateProgram(vertexShader, fragmentShader, true);
+        programInitialized = true;
+        colorUniform = Graphics.CreateUniform("u_color", UniformType.Vec4, 1);
+        colorUniformInitialized = true;
+        Graphics.SetViewMode(0, ViewMode.Sequential);
+    }
+
+    public bool pollEvents() {
+        while (SDL.PollEvent(out SDL.Event evt)) {
+            if (evt.Type == (uint)SDL.EventType.Quit || evt.Type == (uint)SDL.EventType.WindowCloseRequested) {
+                return false;
+            }
+        }
+        if (!SDL.GetWindowSizeInPixels(window, out int width, out int height)) {
+            throw new InvalidOperationException($"Could not get the window size: {SDL.GetError()}");
+        }
+        drawable = width > 0 && height > 0;
+        if (!drawable) {
+            return true;
+        }
+        if (width > ushort.MaxValue || height > ushort.MaxValue) {
+            throw new InvalidOperationException("The window is too large for a bgfx view.");
+        }
+        if ((uint)width != swapChain.Width || (uint)height != swapChain.Height) {
+            swapChain.Width = (uint)width;
+            swapChain.Height = (uint)height;
+            var updatedSwapChain = swapChain;
+            Graphics.Reset((uint)ResetFlags.Vsync, &updatedSwapChain);
+        }
+        return true;
+    }
+
+    public void draw() {
+        if (cacheDirty) {
+            cubes.Clear();
+            RefreshCubes(workspace);
+            cacheDirty = false;
+        }
+        if (!drawable) {
+            SDL.Delay(16);
+            return;
+        }
+        Graphics.SetViewRect(0, 0, 0, (ushort)swapChain.Width, (ushort)swapChain.Height, 0.0f, 1.0f);
+        Camera.UpdateMatrices((float)swapChain.Width / swapChain.Height);
+        var view = Camera.View;
+        var projection = Camera.Projection;
+        Graphics.SetViewTransform(0, &view, &projection);
+        Graphics.Touch(0);
+        foreach (Cube cube in cubes.Where(cube => cube.Transparency == 0).Concat(cubes.Where(cube => cube.Transparency > 0 && cube.Transparency < 1).OrderByDescending(cube => Vector3.DistanceSquared(Camera.WorldPosition, cube.WorldPosition)))) {
+            var mesh = GetMesh(cube.Shape);
+            var world = cube.WorldCFrame;
+            var model = Matrix4x4.CreateScale(cube.Size) * Matrix4x4.CreateFromQuaternion(world.Rotation) * Matrix4x4.CreateTranslation(world.Position);
+            Graphics.SetTransform(&model, 1);
+            Graphics.SetVertexBuffer(0, mesh.Vertex, 0, uint.MaxValue);
+            Graphics.SetIndexBuffer(mesh.Index, 0, uint.MaxValue);
+            var color4 = new Color4(cube.Color.R, cube.Color.G, cube.Color.B, 1.0f - cube.Transparency);
+            Graphics.SetUniform(colorUniform, &color4, 1);
+            ulong state = (ulong)(StateFlags.WriteRgb | StateFlags.WriteA | StateFlags.DepthTestLess | StateFlags.CullCw | StateFlags.Msaa);
+            if (cube.Transparency == 0) {
+                state |= (ulong)StateFlags.WriteZ;
+            } else {
+                ulong src = (ulong)StateFlags.BlendSrcAlpha;
+                ulong dst = (ulong)StateFlags.BlendInvSrcAlpha;
+                state |= src | (dst << 4) | (src << 8) | (dst << 12);
+            }
+            Graphics.SetState(state, 0);
+            Graphics.Submit(0, program, 0, 255);
+        }
+        Graphics.Frame(0);
+    }
+
+    public void Dispose() {
+        Instance.TreeChanged -= OnTreeChanged;
+        shutdown();
+    }
+
+    public void shutdown() {
+        try {
+            if (bgfxInitialized) {
+                foreach (var mesh in meshes.Values) {
+                    Graphics.DestroyVertexBuffer(mesh.Vertex);
+                    Graphics.DestroyIndexBuffer(mesh.Index);
+                }
+                meshes.Clear();
+                if (colorUniformInitialized) {
+                    Graphics.DestroyUniform(colorUniform);
+                    colorUniformInitialized = false;
+                }
+                if (programInitialized) {
+                    Graphics.DestroyProgram(program);
+                    programInitialized = false;
+                }
+                bgfxInitialized = false;
+                Graphics.Shutdown();
+            }
+        } finally {
+            try {
+                if (window != IntPtr.Zero) {
+                    SDL.DestroyWindow(window);
+                    window = IntPtr.Zero;
+                }
+            } finally {
+                if (sdlInitialized) {
+                    sdlInitialized = false;
+                    SDL.Quit();
+                }
+            }
+        }
+    }
+}

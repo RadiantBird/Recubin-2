@@ -8,7 +8,7 @@ using BepuUtilities.Memory;
 
 namespace Recubin;
 
-internal partial class PhysicsEngine {
+internal class PhysicsEngine : Service, IDisposable {
     private const float StudsPerMeter = 20f;
     private const float StepDuration = 1f / 60f;
     private readonly Workspace workspace;
