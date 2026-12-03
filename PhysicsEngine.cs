@@ -1,0 +1,212 @@
+using System.Numerics;
+using BepuPhysics;
+using BepuPhysics.Collidables;
+using BepuPhysics.CollisionDetection;
+using BepuPhysics.Constraints;
+using BepuUtilities;
+using BepuUtilities.Memory;
+
+namespace Recubin;
+
+internal partial class PhysicsEngine {
+    private const float StudsPerMeter = 20f;
+    private const float StepDuration = 1f / 60f;
+    private readonly Workspace workspace;
+    private readonly BufferPool pool = new();
+    private readonly Simulation simulation;
+    private readonly Dictionary<Cube, PhysicsBody> bodies = new();
+    private readonly Dictionary<CollidableReference, Cube> collidables = new();
+    private float accumulatedTime;
+
+    private sealed class PhysicsBody {
+        public TypedIndex Shape;
+        public BodyHandle Body;
+        public StaticHandle Static;
+        public bool Anchored;
+        public Vector3 Size;
+        public Cube.CubeType Type;
+        public Vector3 Center;
+        public Vector3 LastPosition;
+        public Quaternion LastRotation;
+    }
+
+    public PhysicsEngine(Workspace workspace) {
+        this.workspace = workspace;
+        simulation = Simulation.Create(pool, new ContactCallbacks(this), new GravityCallbacks(workspace), new SolveDescription(8, 1));
+    }
+
+    private struct ContactCallbacks : INarrowPhaseCallbacks {
+        private readonly PhysicsEngine engine;
+        public ContactCallbacks(PhysicsEngine engine) { this.engine = engine; }
+        public void Initialize(Simulation simulation) { }
+        public bool AllowContactGeneration(int workerIndex, CollidableReference a, CollidableReference b, ref float speculativeMargin) {
+            return (a.Mobility == CollidableMobility.Dynamic || b.Mobility == CollidableMobility.Dynamic)
+                && engine.collidables[a].CanCollide && engine.collidables[b].CanCollide;
+        }
+        public bool AllowContactGeneration(int workerIndex, CollidablePair pair, int childIndexA, int childIndexB) => true;
+        public bool ConfigureContactManifold<TManifold>(int workerIndex, CollidablePair pair, ref TManifold manifold, out PairMaterialProperties material) where TManifold : unmanaged, IContactManifold<TManifold> {
+            material = new PairMaterialProperties { FrictionCoefficient = 1f, MaximumRecoveryVelocity = 2f, SpringSettings = new SpringSettings(30, 1) };
+            return true;
+        }
+        public bool ConfigureContactManifold(int workerIndex, CollidablePair pair, int childIndexA, int childIndexB, ref ConvexContactManifold manifold) => true;
+        public void Dispose() { }
+    }
+
+    private struct GravityCallbacks : IPoseIntegratorCallbacks {
+        private readonly Workspace workspace;
+        private Vector3Wide gravityDt;
+        public GravityCallbacks(Workspace workspace) { this.workspace = workspace; gravityDt = default; }
+        public AngularIntegrationMode AngularIntegrationMode => AngularIntegrationMode.Nonconserving;
+        public bool AllowSubstepsForUnconstrainedBodies => false;
+        public bool IntegrateVelocityForKinematics => false;
+        public void Initialize(Simulation simulation) { }
+        public void PrepareForIntegration(float dt) { gravityDt = Vector3Wide.Broadcast(workspace.Gravity * (dt / StudsPerMeter)); }
+        public void IntegrateVelocity(Vector<int> bodyIndices, Vector3Wide position, QuaternionWide orientation, BodyInertiaWide localInertia, Vector<int> integrationMask, int workerIndex, Vector<float> dt, ref BodyVelocityWide velocity) { velocity.Linear += gravityDt; }
+    }
+
+    private void Collect(Instance instance, HashSet<Cube> cubes) {
+        if (instance is Cube cube) cubes.Add(cube);
+        foreach (var child in instance.Children.Values) Collect(child, cubes);
+    }
+
+    private void Add(Cube cube) {
+        Vector3 center;
+        BodyInertia inertia;
+        TypedIndex shape;
+        if (cube.Shape == Cube.CubeType.Cylinder && cube.Size.X == cube.Size.Z) {
+            center = Vector3.Zero;
+            var cylinder = new Cylinder(cube.Size.X / (2 * StudsPerMeter), cube.Size.Y / StudsPerMeter);
+            inertia = cylinder.ComputeInertia(cube.Mass);
+            shape = simulation.Shapes.Add(cylinder);
+        } else {
+            Vector3[] points;
+            if (cube.Shape == Cube.CubeType.Cylinder) {
+                const int segments = 12;
+                points = new Vector3[segments * 2];
+                for (int i = 0; i < segments; i++) {
+                    float angle = 2 * MathF.PI * i / segments;
+                    float x = MathF.Cos(angle) * cube.Size.X / (2 * StudsPerMeter);
+                    float z = MathF.Sin(angle) * cube.Size.Z / (2 * StudsPerMeter);
+                    float y = cube.Size.Y / (2 * StudsPerMeter);
+                    points[2 * i] = new Vector3(x, -y, z);
+                    points[2 * i + 1] = new Vector3(x, y, z);
+                }
+            } else {
+                var mesh = Cube.GenerateMesh(cube.Shape);
+                points = mesh.Vertices.Select(vertex => vertex.Position * cube.Size / StudsPerMeter).ToArray();
+            }
+            var hull = new ConvexHull(points, pool, out center);
+            inertia = hull.ComputeInertia(cube.Mass);
+            shape = simulation.Shapes.Add(hull);
+        }
+        Quaternion rotation = cube.WorldCFrame.Rotation;
+        var pose = new RigidPose(cube.WorldPosition / StudsPerMeter + Vector3.Transform(center, rotation), rotation);
+        var entry = new PhysicsBody { Shape = shape, Anchored = cube.Anchored, Size = cube.Size, Type = cube.Shape, Center = center, LastPosition = cube.WorldPosition, LastRotation = rotation };
+        if (cube.Anchored) {
+            entry.Static = simulation.Statics.Add(new StaticDescription(pose, shape));
+            collidables.Add(new CollidableReference(entry.Static), cube);
+        } else {
+            entry.Body = simulation.Bodies.Add(BodyDescription.CreateDynamic(pose, inertia, new CollidableDescription(shape), new BodyActivityDescription(0.01f)));
+            collidables.Add(new CollidableReference(CollidableMobility.Dynamic, entry.Body), cube);
+        }
+        bodies.Add(cube, entry);
+    }
+
+    private void Remove(Cube cube) {
+        var entry = bodies[cube];
+        if (entry.Anchored) {
+            collidables.Remove(new CollidableReference(entry.Static));
+            simulation.Statics.Remove(entry.Static);
+        } else {
+            collidables.Remove(new CollidableReference(CollidableMobility.Dynamic, entry.Body));
+            simulation.Bodies.Remove(entry.Body);
+        }
+        simulation.Shapes.RemoveAndDispose(entry.Shape, pool);
+        bodies.Remove(cube);
+    }
+
+    public void Update(float deltaTime) {
+        var cubes = new HashSet<Cube>();
+        Collect(workspace, cubes);
+        foreach (var cube in bodies.Keys.ToArray()) {
+            if (!cubes.Contains(cube)) Remove(cube);
+        }
+        foreach (var cube in cubes) {
+            if (bodies.TryGetValue(cube, out var entry) &&
+                (entry.Size != cube.Size || entry.Type != cube.Shape || entry.Anchored != cube.Anchored ||
+                 (entry.Anchored && (entry.LastPosition != cube.WorldPosition || entry.LastRotation != cube.WorldCFrame.Rotation)))) {
+                Remove(cube);
+            }
+            if (!bodies.TryGetValue(cube, out entry)) {
+                Add(cube);
+            } else if (!entry.Anchored && (entry.LastPosition != cube.WorldPosition || entry.LastRotation != cube.WorldCFrame.Rotation)) {
+                var body = simulation.Bodies[entry.Body];
+                body.Awake = true;
+                body.Pose = new RigidPose(cube.WorldPosition / StudsPerMeter + Vector3.Transform(entry.Center, cube.WorldCFrame.Rotation), cube.WorldCFrame.Rotation);
+            }
+        }
+        accumulatedTime += deltaTime;
+        while (accumulatedTime >= StepDuration) {
+            simulation.Timestep(StepDuration);
+            accumulatedTime -= StepDuration;
+        }
+        var poses = new List<(Cube Cube, PhysicsBody Entry, CFrame Transform, int Depth)>();
+        foreach (var (cube, entry) in bodies) {
+            CFrame transform;
+            if (entry.Anchored) {
+                transform = new CFrame(entry.LastPosition, entry.LastRotation);
+            } else {
+                var pose = simulation.Bodies[entry.Body].Pose;
+                var position = (pose.Position - Vector3.Transform(entry.Center, pose.Orientation)) * StudsPerMeter;
+                transform = new CFrame(position, pose.Orientation);
+            }
+            int depth = 0;
+            for (Instance? parent = cube.Parent; parent != null; parent = parent.Parent) depth++;
+            poses.Add((cube, entry, transform, depth));
+        }
+        foreach (var item in poses.OrderBy(item => item.Depth)) {
+            item.Cube.WorldCFrame = item.Transform;
+        }
+
+        foreach (var (cube, entry) in bodies) {
+            entry.LastPosition = cube.WorldPosition;
+            entry.LastRotation = cube.WorldCFrame.Rotation;
+        }
+    }
+
+    internal void JumpCharacter(Cube cube, Vector3 up) {
+        if (!bodies.TryGetValue(cube, out var entry) || entry.Anchored) return;
+        var body = simulation.Bodies[entry.Body];
+        body.Awake = true;
+        Vector3 impulse = up * (45f / StudsPerMeter * cube.Mass);
+        body.ApplyLinearImpulse(impulse);
+    }
+
+    internal void MoveCharacter(Cube cube, Vector3 direction, Vector3 up, float deltaTime) {
+        if (!bodies.TryGetValue(cube, out var entry) || entry.Anchored) return;
+        var body = simulation.Bodies[entry.Body];
+        Vector3 velocity = body.Velocity.Linear;
+        Vector3 horizontal = velocity - up * Vector3.Dot(velocity, up);
+        Vector3 desired = direction * (12f / StudsPerMeter);
+        Vector3 change = desired - horizontal;
+        float maxChange = 80f / StudsPerMeter * deltaTime;
+        if (change.LengthSquared() > maxChange * maxChange) change = Vector3.Normalize(change) * maxChange;
+        if (change == Vector3.Zero) return;
+        body.Awake = true;
+        Vector3 impulse = change * cube.Mass;
+        body.ApplyLinearImpulse(impulse);
+    }
+
+    internal void ConstrainAngularVelocity(Cube cube, Vector3 up) {
+        if (bodies.TryGetValue(cube, out var entry) && !entry.Anchored) {
+            var body = simulation.Bodies[entry.Body];
+            var angular = body.Velocity.Angular;
+            body.Velocity.Angular = up * Vector3.Dot(angular, up);
+        }
+    }
+
+    public void Dispose() {
+        simulation.Dispose();
+        pool.Clear();
+    }
+}
