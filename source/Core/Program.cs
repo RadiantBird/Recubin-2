@@ -11,6 +11,10 @@ internal static class Program {
     public static int Main(string[] args) {
         try {
             var workspace = new Workspace();
+            var tilt = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI / 4);
+            var sceneTransform = new CFrame(Vector3.Zero, tilt);
+            var tiltedUp = Vector3.Transform(Vector3.UnitY, tilt);
+            workspace.Gravity = -tiltedUp * 196.2f;
             var floor = new Cube {
                 Name = "Floor", Position = new Vector3(0, -1, 0), Size = new Vector3(40, 2, 30),
                 Color = new Color3(0.45f, 0.5f, 0.45f), Anchored = true, Parent = workspace
@@ -36,8 +40,8 @@ internal static class Program {
                 Color = new Color3(0.25f, 0.85f, 0.55f), Parent = workspace
             };
             var camera = new Camera();
-            camera.Position = new Vector3(18, 17, 32);
-            var initialView = Matrix4x4.CreateLookAt(camera.Position, new Vector3(0, 6, 0), Vector3.UnitY);
+            camera.Position = Vector3.Transform(new Vector3(18, 17, 32), tilt);
+            var initialView = Matrix4x4.CreateLookAt(camera.Position, Vector3.Transform(new Vector3(0, 6, 0), tilt), tiltedUp);
             Matrix4x4.Invert(initialView, out Matrix4x4 cameraWorld);
             var cameraTransform = camera.CFrame;
             cameraTransform.Rotation = Quaternion.CreateFromRotationMatrix(cameraWorld);
@@ -50,8 +54,12 @@ internal static class Program {
             };
             character.PrimaryCube = root;
             var humanoid = new Humanoid { Name = "Humanoid", Parent = character };
+            foreach (var cube in new[] { floor, block, ball, cylinder, wedge, corner }) {
+                cube.WorldCFrame = sceneTransform * cube.WorldCFrame;
+            }
+            character.WorldCFrame = sceneTransform * character.WorldCFrame;
             camera.Mode = CameraMode.Character;
-            var user = new User(camera) { Character = character };
+            var user = new User(camera) { Character = character, UpVector = tiltedUp };
             using var physics = new PhysicsEngine(workspace);
             using var renderer = new RenderEngine(workspace, camera);
             renderer.init();
