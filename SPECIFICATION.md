@@ -1,0 +1,69 @@
+# Recubin 2 仕様書
+
+更新日: 2026-12-04
+
+この文書は、現時点のソースコードと実装時に合意した動作を整理した開発用の基準です。バグ修正時は、既存の挙動を変更する前にこの文書と照合します。「現状の制限」は今後の設計判断の対象であり、永続的な仕様を意味しません。
+
+## 基本構成
+
+- C# / .NET 11、namespace は `Recubin`。
+- `source/Core`: エントリーポイント、座標・色などの基本型。`source/Instances`: Instance 階層。`source/Service`: 描画、物理、User などのサービス。
+- `Main()` がメインループを所有する。入力、物理、描画のサービスに独立したメインループを設けない。
+- NuGet の直接依存バージョンは `Recubin-2.csproj` に固定する。SDL3、bgfx、BepuPhysics2、ImGui.NET、miniaudio、StbImageSharp、Luau のバインディングを参照する。参照の存在は、すべての機能の実装完了を意味しない。
+- 現在のウィンドウ・描画の実装は Windows の SDL3 と Direct3D 12 を使用する。Linux 用ネイティブ資産は導入済みだが、ウィンドウ接続は未実装。
+
+## Instance と親子関係
+
+- `Instance.Parent` の設定・変更・解除に伴い、旧親・新親の `Children` が更新される。`Children` は名前をキーとする辞書を内部に持ち、外部には読み取り専用ビューとして公開する。
+- 同じ親の下に同名の子は置けない。名前変更時も親の辞書キーを更新する。同名衝突、循環参照、null の名前は警告して拒否し、元の状態を保持する。
+- `Destroy()` は自身を親から外し、直接の子を切り離す。子孫を再帰破棄しない。`Service` とその派生型の通常の `Destroy()` は警告し、破棄を拒否する。
+- `InterDestroy()` は内部用で、通常の `Destroy()` のオーバーライドを経由せず同じ切り離し処理を行う。破棄済み状態の記録や再利用禁止は現在実装されていない。
+
+## 座標と Model
+
+- `CFrame` は位置 `Vector3` と回転 `Quaternion` を持つ mutable な値型。回転は設定時に検証・正規化し、ゼロまたは非有限の Quaternion は受け付けない。`default(CFrame)` は恒等変換として扱う。
+- `A * B` は B を適用してから A を適用する。`CFrame * Vector3` は点を変換し、`Inverse()`、`ToWorldSpace()`、`ToObjectSpace()` を提供する。
+- `Spatial.CFrame` と `Position` はローカル、`WorldCFrame` と `WorldPosition` はワールド座標。基準となる親は、`Folder` などを飛ばした最も近い `Spatial` 祖先。ワールド座標への代入は親座標系に変換する。
+- `Spatial.CFrame` はプロパティ。部分的な変更はローカル変数へコピーして再代入するか、位置だけなら `Position` を使う。代入はモデル中心の更新を通知する。
+- `Model` は `Spatial` を継承する。`PrimaryCube` はモデルの子孫の `Cube` のみ指定可能で、指定時はそのワールド位置をモデル中心とする。未指定時は子孫 `BaseCube` の質量加重平均を中心とする。対象がなければ現在位置を維持する。
+- 子の追加・削除、座標変更、`PrimaryCube` の変更で中心を更新し、中心更新の前後で子のワールド変換を保つ。モデルの回転は `CFrame` に保持する。現在 `Mass` は各 `BaseCube` で 1 に固定されている。
+
+## 形状と描画
+
+- `CubeType` は Block、Ball、Cylinder、Wedge、CornerWedge。基本メッシュは原点中心、各軸の基本サイズ 1。頂点位置・法線・UV・三角形インデックスを生成する。
+- Block は面ごとに頂点と UV を分ける。Ball は球面 UV。Cylinder は側面とキャップの UV を持つ。Wedge と CornerWedge も面ごとに UV を持つ。メッシュの表面は外向きの頂点順序。
+- `BaseCube.Color` は `Color3`、`Transparency` は 0〜1 に制限され、描画時のアルファは `1 - Transparency`。色・アルファを `Color4` としてシェーダーへ渡す。
+- `RenderEngine` は Workspace 以下の Cube 参照をキャッシュし、関係するツリー変更時に再構築する。CFrame や Size の変更だけではツリーを再探索しない。
+- 描画用メッシュと GPU バッファは形状ごとに共有する。各 Cube のワールド変換と Size を描画時に適用し、深度テストとカリングを使う。GPU リソースは終了時に解放する。
+- 半透明は不透明物体の後にカメラからの距離で並べて合成する。交差する半透明形状などで厳密な描画順は保証しない。
+
+## 物理と単位
+
+- 公開座標・サイズ・重力の長さ単位は stud。20 studs = 1 m。BepuPhysics との境界では位置、寸法、重力、移動・ジャンプ速度をメートル基準へ変換し、結果を stud に戻す。
+- `Workspace.Gravity` の既定値は `(0, -196.2, 0)` stud/s²。重力は固定のワールド Y 軸に限定しない。
+- Workspace 以下の Cube を剛体として扱い、物理演算にはワールド座標を使用する。`Anchored` は静的物体としてシミュレーションから動かない。明示的な位置変更は次回の同期で反映する。
+- 円形断面の Cylinder は Bepu の `Cylinder` を使用する。楕円断面は上下各 12 点の凸包で近似する。それ以外は描画メッシュの頂点を使う凸包。サイズ・形状・固定状態の変更時は剛体を作り直す。
+- 物理は固定刻み 1/60 秒。描画フレームの経過時間は Main 側で最大 0.1 秒に制限する。衝突には `CanCollide` を使用する。
+- 現状、剛体を作り直すと速度は引き継がれない。複数 Cube を一体化する物理アセンブリや `CanTouch` の通知処理は未実装。
+
+## User、Humanoid、Camera
+
+- `User.Character` は Model、`User.Camera` は Camera を参照する。`UpVector` の既定値はワールド `(0, 1, 0)`。
+- `Humanoid` は同じ親 Model の直接の子である `Root` という名前の Cube を対象とする。User は最初に見つけた Humanoid をキャッシュし、Character の子構成が変わると再検索する。
+- Root の上方向を `UpVector` に合わせ、上方向まわりの回転は許可する。補正は `WorldCFrame` を通し、Root の線速度を変更せず、傾き方向の角速度を制限する。固定された Root は操作しない。
+- `Camera.Mode` は `Free`、`Character`、`Programmable`。既定は Free。移動速度と回転速度は Camera が保持する。`LocalRotationOption` は X/Y/Z 別にローカル軸かワールド軸かを選び、既定はすべてローカル。
+- Free: WASD で現在の姿勢を基準に前後左右、Q/E で下/上、矢印キーで回転。ウィンドウのキーボードフォーカスが必要。
+- Character: Character と Root があるとき、`UpVector` を基準に Root の周囲を矢印キーで周回する。WASD はカメラの視線を Root の上方向に垂直な面へ投影した方向に移動力を加える。Root の前方向もカメラの視線に沿ってヨー回転する。Character または Root がない場合は Free と同様に操作する。
+- Space を押した瞬間、正規化した `UpVector` 方向へジャンプの力積を一度加える。接地判定はないため、空中でも押し直せば再ジャンプできる。Programmable は User によるカメラ操作を行わない。
+
+## 現在のデモシーン
+
+`source/Core/Program.cs` は固定床、5 種類の落下 Cube、Character / Root / Humanoid を作る。シーンはワールド Z 軸の周りに 45 度回転し、重力、User の上方向、カメラ初期姿勢も同じ回転に合わせる。カメラは Character モードで開始する。このシーン固有の傾斜は `Workspace.Gravity` の既定値を変更するものではない。
+
+## 検証と今後の変更時の確認点
+
+- `dotnet restore` と `dotnet build` でビルドを確認する。既存の `PhysicalProperties` の未使用フィールド警告がある。
+- 親子関係・同名拒否・破棄、CFrame の合成順序・逆変換、Folder を挟む座標変換、Model 中心変更時の子のワールド位置を確認する。
+- 物理では自由落下の単位、Anchored、階層下のワールド同期、円形・楕円円柱の接触を確認する。楕円凸包は多角形近似であり、すべての寸法・衝突条件の安定性は未保証。
+- 描画では複数 Cube のメッシュ共有、親変更後の描画キャッシュ、リサイズ、リソース解放を確認する。
+- 操作ではカメラ各モード、任意の `UpVector`、WASD・矢印・Space、ウィンドウのフォーカス喪失を確認する。自動テストとして恒久的に保存されたものは現在ない。
