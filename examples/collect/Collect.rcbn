@@ -1,0 +1,16 @@
+recubin:
+  type: scene
+  version: 2
+Application:
+  Children:
+    - ClassName: Workspace
+      Children:
+        - ClassName: Source
+          Name: Collect
+          Properties:
+            FilePath: Collect.cs
+    - ClassName: Camera
+      Properties:
+        Mode: Programmable
+        Position: [0, 32, 0]
+        Rotation: [-0.70710678, 0, 0, 0.70710678]
