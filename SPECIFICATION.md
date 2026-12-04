@@ -9,8 +9,9 @@
 - C# / .NET 11、namespace は `Recubin`。
 - `source/Core`: エントリーポイント、座標・色などの基本型。`source/Instances`: Instance 階層。`source/Service`: 描画、物理、User などのサービス。
 - `Main()` がメインループを所有する。入力、物理、描画のサービスに独立したメインループを設けない。
-- NuGet の直接依存バージョンは `Recubin-2.csproj` に固定する。SDL3、bgfx、BepuPhysics2、ImGui.NET、miniaudio、StbImageSharp、Luau のバインディング、YamlDotNetを参照する。参照の存在は、すべての機能の実装完了を意味しない。
-- 現在のウィンドウ・描画の実装は Windows の SDL3 と Direct3D 12 を使用する。Linux 用ネイティブ資産は導入済みだが、ウィンドウ接続は未実装。
+- エンジンの NuGet 直接依存バージョンは `Recubin-2.csproj` に固定する。SDL3、bgfx、BepuPhysics2、ImGui.NET、miniaudio、StbImageSharp、Luau のバインディング、YamlDotNetを参照する。参照の存在は、すべての機能の実装完了を意味しない。
+- エンジンのウィンドウは SDL3 を使う。Windows は Direct3D 12、Linux x64 は X11 または Wayland 上の OpenGL を使う。Linux のビルドでは GLSL シェーダーを生成し、Wine を必要としない。
+- エディターの土台はソリューション内の独立した `editor/Recubin.Editor.csproj`。エンジンと同じ .NET 11 を使い、Windows と Linux 向けの Avalonia.Desktop をバージョン固定で参照する。現段階では起動設定のみを持つ。
 
 ## Instance と親子関係
 

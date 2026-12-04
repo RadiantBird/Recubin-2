@@ -42,7 +42,7 @@ internal unsafe class RenderEngine : Service, IDisposable {
         var mesh = Cube.GenerateMesh(type);
         var indices = Array.ConvertAll(mesh.Indices, index => checked((ushort)index));
         var layout = default(VertexLayout);
-        Graphics.VertexLayoutBegin(&layout, RendererType.Direct3D12);
+        Graphics.VertexLayoutBegin(&layout, rendererType);
         Graphics.VertexLayoutAdd(&layout, Attrib.Position, 3, AttribType.Float, false, false);
         Graphics.VertexLayoutAdd(&layout, Attrib.Normal, 3, AttribType.Float, false, false);
         Graphics.VertexLayoutAdd(&layout, Attrib.TexCoord0, 2, AttribType.Float, false, false);
@@ -59,8 +59,8 @@ internal unsafe class RenderEngine : Service, IDisposable {
         return (vertex, index);
     }
 
-    private static ShaderHandle LoadShader(string name) {
-        byte[] data = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "shaders", name));
+    private static ShaderHandle LoadShader(string backend, string name) {
+        byte[] data = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "shaders", backend, name));
         fixed (byte* bytes = data) {
             return Graphics.CreateShader(Graphics.Copy(bytes, (uint)data.Length));
         }
@@ -72,10 +72,36 @@ internal unsafe class RenderEngine : Service, IDisposable {
     private bool bgfxInitialized;
     private bool drawable;
     private SwapChain swapChain;
+    private RendererType rendererType;
+    private bool homogeneousDepth;
+
+    private void ConfigureNativeWindow(ref Init settings) {
+        uint properties = SDL.GetWindowProperties(window);
+        string? driver = SDL.GetCurrentVideoDriver();
+        switch (driver) {
+            case "windows" when OperatingSystem.IsWindows():
+                settings.SwapChain.Nwh = (void*)SDL.GetPointerProperty(properties, "SDL.window.win32.hwnd", IntPtr.Zero);
+                break;
+            case "x11" when OperatingSystem.IsLinux():
+                settings.SwapChain.Ndt = (void*)SDL.GetPointerProperty(properties, "SDL.window.x11.display", IntPtr.Zero);
+                settings.SwapChain.Nwh = (void*)(nuint)SDL.GetNumberProperty(properties, "SDL.window.x11.window", 0);
+                break;
+            case "wayland" when OperatingSystem.IsLinux():
+                settings.PlatformData.Type = NativeWindowHandleType.Wayland;
+                settings.SwapChain.Ndt = (void*)SDL.GetPointerProperty(properties, "SDL.window.wayland.display", IntPtr.Zero);
+                settings.SwapChain.Nwh = (void*)SDL.GetPointerProperty(properties, "SDL.window.wayland.surface", IntPtr.Zero);
+                break;
+            default:
+                throw new PlatformNotSupportedException($"Unsupported SDL video driver: '{driver}'.");
+        }
+        if (settings.SwapChain.Nwh == null || (OperatingSystem.IsLinux() && settings.SwapChain.Ndt == null)) {
+            throw new InvalidOperationException($"Could not get native window handles for SDL driver '{driver}': {SDL.GetError()}");
+        }
+    }
 
     public void init() {
-        if (!OperatingSystem.IsWindows()) {
-            throw new PlatformNotSupportedException("The SDL3/bgfx window integration currently supports Windows only.");
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) {
+            throw new PlatformNotSupportedException("The SDL3/bgfx window integration supports Windows and Linux.");
         }
         if (!SDL.Init(SDL.InitFlags.Video)) {
             throw new InvalidOperationException($"SDL initialization failed: {SDL.GetError()}");
@@ -86,11 +112,6 @@ internal unsafe class RenderEngine : Service, IDisposable {
         if (window == IntPtr.Zero) {
             throw new InvalidOperationException($"Window creation failed: {SDL.GetError()}");
         }
-        uint properties = SDL.GetWindowProperties(window);
-        IntPtr hwnd = SDL.GetPointerProperty(properties, "SDL.window.win32.hwnd", IntPtr.Zero);
-        if (hwnd == IntPtr.Zero) {
-            throw new InvalidOperationException($"Could not get the native window handle: {SDL.GetError()}");
-        }
         if (!SDL.GetWindowSizeInPixels(window, out int width, out int height) || width <= 0 || height <= 0) {
             throw new InvalidOperationException($"Could not get the window size: {SDL.GetError()}");
         }
@@ -100,22 +121,28 @@ internal unsafe class RenderEngine : Service, IDisposable {
 
         var settings = default(Init);
         Graphics.InitCtor(&settings);
-        settings.Type = RendererType.Direct3D12;
+        rendererType = OperatingSystem.IsWindows() ? RendererType.Direct3D12 : RendererType.OpenGL;
+        settings.Type = rendererType;
         settings.Fallback = 0;
-        settings.SwapChain.Nwh = (void*)hwnd;
+        ConfigureNativeWindow(ref settings);
         settings.SwapChain.Width = (uint)width;
         settings.SwapChain.Height = (uint)height;
         settings.Reset = (uint)ResetFlags.Vsync;
         if (!Graphics.Init(&settings)) {
-            throw new InvalidOperationException("bgfx D3D12 initialization failed.");
+            throw new InvalidOperationException($"bgfx {rendererType} initialization failed.");
         }
         bgfxInitialized = true;
+        homogeneousDepth = Graphics.GetCaps()->HomogeneousDepth != 0;
         swapChain = settings.SwapChain;
         drawable = true;
         Graphics.SetViewClear(0, (ushort)(ClearFlags.Color | ClearFlags.Depth), 0x303080ff, 1.0f, 0);
-        var vertexShader = LoadShader("vs_cube.bin");
-        var fragmentShader = LoadShader("fs_cube.bin");
+        string shaderBackend = rendererType == RendererType.Direct3D12 ? "d3d12" : "opengl";
+        var vertexShader = LoadShader(shaderBackend, "vs_cube.bin");
+        var fragmentShader = LoadShader(shaderBackend, "fs_cube.bin");
         program = Graphics.CreateProgram(vertexShader, fragmentShader, true);
+        if (!program.Valid) {
+            throw new InvalidOperationException($"Could not create the cube shader program for {rendererType}.");
+        }
         programInitialized = true;
         colorUniform = Graphics.CreateUniform("u_color", UniformType.Vec4, 1);
         colorUniformInitialized = true;
@@ -161,6 +188,11 @@ internal unsafe class RenderEngine : Service, IDisposable {
         Camera.UpdateMatrices((float)swapChain.Width / swapChain.Height);
         var view = Camera.View;
         var projection = Camera.Projection;
+        if (homogeneousDepth) {
+            // Convert .NET's [0, 1] clip depth to OpenGL's [-1, 1]: z' = 2z - w.
+            projection.M33 = 2 * projection.M33 - projection.M34;
+            projection.M43 = 2 * projection.M43 - projection.M44;
+        }
         Graphics.SetViewTransform(0, &view, &projection);
         Graphics.Touch(0);
         foreach (Cube cube in cubes.Where(cube => cube.Transparency == 0).Concat(cubes.Where(cube => cube.Transparency > 0 && cube.Transparency < 1).OrderByDescending(cube => Vector3.DistanceSquared(Camera.WorldPosition, cube.WorldPosition)))) {
