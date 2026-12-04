@@ -1,3 +1,6 @@
 <Solution>
+  <Folder Name="/editor/">
+    <Project Path="editor/Recubin.Editor.csproj" />
+  </Folder>
   <Project Path="Recubin-2.csproj" />
 </Solution>
