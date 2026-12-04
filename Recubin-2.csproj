@@ -20,6 +20,7 @@
     <PackageReference Include="Hexa.NET.MiniAudio" Version="[1.0.1]" />
     <PackageReference Include="StbImageSharp" Version="[2.30.16]" />
     <PackageReference Include="Darp.Luau.Native" Version="[0.11.0]" />
+    <PackageReference Include="YamlDotNet" Version="[18.1.0]" />
   </ItemGroup>
   <ItemGroup>
     <BgfxShader Include="shaders/vs_cube.sc" Type="vertex" Platform="windows" Profile="s_5_0" Out="$(OutDir)shaders/vs_cube.bin" />

@@ -9,7 +9,7 @@
 - C# / .NET 11、namespace は `Recubin`。
 - `source/Core`: エントリーポイント、座標・色などの基本型。`source/Instances`: Instance 階層。`source/Service`: 描画、物理、User などのサービス。
 - `Main()` がメインループを所有する。入力、物理、描画のサービスに独立したメインループを設けない。
-- NuGet の直接依存バージョンは `Recubin-2.csproj` に固定する。SDL3、bgfx、BepuPhysics2、ImGui.NET、miniaudio、StbImageSharp、Luau のバインディングを参照する。参照の存在は、すべての機能の実装完了を意味しない。
+- NuGet の直接依存バージョンは `Recubin-2.csproj` に固定する。SDL3、bgfx、BepuPhysics2、ImGui.NET、miniaudio、StbImageSharp、Luau のバインディング、YamlDotNetを参照する。参照の存在は、すべての機能の実装完了を意味しない。
 - 現在のウィンドウ・描画の実装は Windows の SDL3 と Direct3D 12 を使用する。Linux 用ネイティブ資産は導入済みだが、ウィンドウ接続は未実装。
 
 ## Instance と親子関係
@@ -55,6 +55,32 @@
 - Free: WASD で現在の姿勢を基準に前後左右、Q/E で下/上、矢印キーで回転。ウィンドウのキーボードフォーカスが必要。
 - Character: Character と Root があるとき、`UpVector` を基準に Root の周囲を矢印キーで周回する。WASD はカメラの視線を Root の上方向に垂直な面へ投影した方向に移動力を加える。Root の前方向もカメラの視線に沿ってヨー回転する。Character または Root がない場合は Free と同様に操作する。
 - Space を押した瞬間、正規化した `UpVector` 方向へジャンプの力積を一度加える。接地判定はないため、空中でも押し直せば再ジャンプできる。Programmable は User によるカメラ操作を行わない。
+
+## シーンファイル (.rcbn v2)
+
+- `dotnet run -- scene.rcbn` でシーンを起動する。引数なしではデモを起動する。起動するシーンには `Application` 直下に一つの `Workspace` が必要。操作には直下の最初の `User` を使い、カメラはその `Camera` 参照、直下の最初の `Camera`、既定カメラの順に選ぶ。
+- UTF-8 の単一 YAML 文書に `recubin.type: scene`、`recubin.version: 2`、`Application` を指定する。 `Children` の各項目は `ClassName` と任意の `Name`、`Properties`、`Children` を持つ。名前を省略するとクラス名を使う。ルートの `Properties` は空または省略とする。
+- 読み込み対象は Instance、Workspace、Folder、Spatial、Model、BaseCube、Cube、MeshCube、Illusion、Humanoid、Camera、User。読み込める値は Workspace の Gravity、Spatial の Position と Rotation、BaseCube の Size・Color・Transparency・Anchored・CanCollide・CanTouch、Cube の Shape、Camera の Mode・MoveSpeed・RotationSpeed・LocalRotationOption、User の UpVector。省略時はクラスの既定値を使う。
+- 位置・重力・サイズ・上方向は `[x, y, z]`、色は `[r, g, b]`、回転はクォータニオン `[x, y, z, w]`、LocalRotationOption は真偽値の `[x, y, z]` で指定する。位置と回転はローカル変換として合成する。Model の中心は既存の規則で更新され、子のワールド変換は保たれる。
+- Model の PrimaryCube と User の Camera・Character は、`/Workspace/Character/Root` のように Application 直下から名前をたどる。名前中の `~` と `/` はそれぞれ `~0` と `~1` で表す。参照は全インスタンスの構築後に解決し、省略または `null` で未設定にできる。旧バージョン、同じ親の下の同名、未対応クラス・プロパティ、無効な参照などは読み込みエラーとする。
+- 内部サービスの FileManager が読み込みと Windows のファイル選択を担当する。選択をキャンセルした場合は空文字列を返す。保存はエディター構築まで保留する。
+
+```yaml
+recubin:
+  type: scene
+  version: 2
+Application:
+  Properties: {}
+  Children:
+    - ClassName: Workspace
+      Children:
+        - ClassName: Cube
+          Name: Floor
+          Properties:
+            Position: [0, -1, 0]
+            Size: [30, 2, 30]
+            Anchored: true
+```
 
 ## 現在のデモシーン
 

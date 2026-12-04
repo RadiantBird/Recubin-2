@@ -26,7 +26,7 @@ internal class User : Service {
     private Camera? orbitCamera;
     private Vector3 orbitOffset;
 
-    public User(Camera camera) {
+    public User(Camera? camera) {
         Camera = camera;
     }
 
