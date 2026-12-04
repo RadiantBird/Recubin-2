@@ -11,7 +11,7 @@ internal unsafe partial class RenderEngine {
     private byte[]? pendingPixels;
     private uint frame, readyFrame;
     private ushort targetWidth, targetHeight;
-    private uint targetTexture;
+    private nuint targetTexture;
     private bool flipReadback;
 
     internal void SetScene(Workspace scene, Camera camera) {
@@ -20,15 +20,17 @@ internal unsafe partial class RenderEngine {
         cacheDirty = true;
     }
 
-    internal void InitializeViewport(IntPtr glContext = default) {
+    internal void InitializeViewport(IntPtr externalContext = default) {
         var settings = default(Init);
         Graphics.InitCtor(&settings);
-        settings.Type = OperatingSystem.IsWindows() ? RendererType.Direct3D12 : RendererType.OpenGL;
+        settings.Type = OperatingSystem.IsWindows()
+            ? (externalContext != IntPtr.Zero ? RendererType.Direct3D11 : RendererType.Direct3D12)
+            : RendererType.OpenGL;
         settings.Fallback = 0;
-        settings.PlatformData.Context = (void*)glContext;
+        settings.PlatformData.Context = (void*)externalContext;
         settings.SwapChain.Width = 1;
         settings.SwapChain.Height = 1;
-        if (glContext == IntPtr.Zero) {
+        if (externalContext == IntPtr.Zero) {
             InitializeSdlWindow(SDL.WindowFlags.Hidden);
             ConfigureNativeWindow(ref settings);
             if (OperatingSystem.IsLinux()) {
@@ -37,13 +39,13 @@ internal unsafe partial class RenderEngine {
             }
         }
 
-        // An Avalonia-owned context is current on this thread. Render inline.
-        if (glContext != IntPtr.Zero) Graphics.RenderFrame(0);
+        // Submit inline when using an external GPU context or device.
+        if (externalContext != IntPtr.Zero) Graphics.RenderFrame(0);
         InitializeGraphics(settings, 0x292f38ff);
         flipReadback = Graphics.GetCaps()->OriginBottomLeft != 0;
     }
 
-    internal void RenderToSharedTexture(uint texture, int width, int height) {
+    internal void RenderToSharedTexture(nuint texture, int width, int height) {
         PrepareEditorTarget(width, height, texture);
         DrawScene(targetWidth, targetHeight, preserveAlpha: true);
         Graphics.Frame(0);
@@ -78,7 +80,7 @@ internal unsafe partial class RenderEngine {
         return (pixels, targetWidth, targetHeight, flipReadback);
     }
 
-    private void PrepareEditorTarget(int width, int height, uint texture) {
+    private void PrepareEditorTarget(int width, int height, nuint texture) {
         uint maximum = Math.Min(Graphics.GetCaps()->limits.MaxTextureSize, ushort.MaxValue);
         if (width < 1 || height < 1 || width > maximum || height > maximum) {
             throw new ArgumentOutOfRangeException(nameof(width), $"Invalid viewport size {width}×{height}.");

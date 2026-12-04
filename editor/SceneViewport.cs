@@ -1,6 +1,8 @@
 using System.Diagnostics;
+using System.Numerics;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
@@ -17,7 +19,13 @@ internal sealed class SceneViewport : Grid, IDisposable {
         VerticalAlignment = VerticalAlignment.Center
     };
     private readonly DispatcherTimer timer;
+    private readonly DispatcherTimer inputTimer;
+    private readonly HashSet<PhysicalKey> heldKeys = new();
+    private long inputTick;
+    private User? cameraUser;
     private GpuViewport? gpu;
+    private D3DViewport? d3d;
+    private bool HasGpu => gpu != null || d3d != null;
     private RenderEngine? cpu;
     private WriteableBitmap? bitmap;
     private Workspace? workspace;
@@ -33,17 +41,23 @@ internal sealed class SceneViewport : Grid, IDisposable {
     internal event Action<string>? StatusChanged;
 
     public SceneViewport() {
+        Focusable = true;
+        Background = Brushes.Transparent;
         Children.Add(image);
         Children.Add(message);
         timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
         timer.Tick += (_, _) => UpdateFrame();
+        inputTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+        inputTimer.Tick += (_, _) => UpdateCameraInput();
         SizeChanged += (_, _) => RequestFrame();
     }
 
-    internal void SetScene(Workspace? scene, Camera view) {
+    internal void SetScene(Workspace? scene, User user) {
+        ClearInput();
         workspace = scene;
-        camera = view;
-        if (scene == null) {
+        cameraUser = user;
+        camera = user.Camera;
+        if (scene == null || camera is not { } view) {
             StopRendering();
             message.Text = "No Workspace to preview.";
             message.IsVisible = true;
@@ -51,7 +65,7 @@ internal sealed class SceneViewport : Grid, IDisposable {
             return;
         }
 
-        if (cpu == null && gpu == null && OperatingSystem.IsLinux() && !ForceCpu && !useCpu) {
+        if (cpu == null && !HasGpu && OperatingSystem.IsLinux() && !ForceCpu && !useCpu) {
             var gpuView = new GpuViewport { Active = active };
             gpuView.FrameReady += GpuFrameReady;
             gpuView.Failed += error => Dispatcher.UIThread.Post(() => {
@@ -62,7 +76,19 @@ internal sealed class SceneViewport : Grid, IDisposable {
             gpuReady = false;
             gpuStarted = Stopwatch.GetTimestamp();
         }
+        if (cpu == null && !HasGpu && OperatingSystem.IsWindows() && !ForceCpu && !useCpu) {
+            var d3dView = new D3DViewport { Active = active };
+            d3dView.FrameReady += GpuFrameReady;
+            d3dView.Failed += error => Dispatcher.UIThread.Post(() => {
+                if (ReferenceEquals(d3d, d3dView)) UseCpu(error);
+            });
+            d3d = d3dView;
+            Children.Insert(1, d3dView);
+            gpuReady = false;
+            gpuStarted = Stopwatch.GetTimestamp();
+        }
         gpu?.SetScene(scene, view);
+        d3d?.SetScene(scene, view);
         cpu?.SetScene(scene, view);
         if (bitmap == null && !gpuReady) {
             message.Text = "Preparing viewport…";
@@ -75,20 +101,82 @@ internal sealed class SceneViewport : Grid, IDisposable {
         if (active == value) return;
         active = value;
         if (gpu != null) gpu.Active = value;
+        if (d3d != null) d3d.Active = value;
         if (value) {
-            if (gpu != null && !gpuReady) gpuStarted = Stopwatch.GetTimestamp();
+            if (HasGpu && !gpuReady) gpuStarted = Stopwatch.GetTimestamp();
             RequestFrame();
         } else {
+            ClearInput();
             timer.Stop();
         }
+    }
+
+    protected override void OnPointerPressed(PointerPressedEventArgs e) {
+        base.OnPointerPressed(e);
+        if (active && workspace != null) Focus();
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e) {
+        base.OnKeyDown(e);
+        if (!active || !IsFocused || workspace == null || camera is null or { Mode: CameraMode.Programmable } ||
+            (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Alt | KeyModifiers.Meta)) != 0 ||
+            !IsCameraKey(e.PhysicalKey)) return;
+
+        e.Handled = true;
+        if (heldKeys.Add(e.PhysicalKey) && heldKeys.Count == 1) {
+            inputTick = Stopwatch.GetTimestamp();
+            inputTimer.Start();
+        }
+    }
+
+    protected override void OnKeyUp(KeyEventArgs e) {
+        base.OnKeyUp(e);
+        if (heldKeys.Remove(e.PhysicalKey)) {
+            e.Handled = true;
+            if (heldKeys.Count == 0) inputTimer.Stop();
+        }
+    }
+
+    protected override void OnLostFocus(FocusChangedEventArgs e) {
+        base.OnLostFocus(e);
+        ClearInput();
+    }
+
+    internal void ClearInput() {
+        heldKeys.Clear();
+        inputTimer.Stop();
+    }
+
+    private static bool IsCameraKey(PhysicalKey key) => key is
+        PhysicalKey.W or PhysicalKey.A or PhysicalKey.S or PhysicalKey.D or PhysicalKey.Q or PhysicalKey.E or
+        PhysicalKey.ArrowLeft or PhysicalKey.ArrowRight or PhysicalKey.ArrowUp or PhysicalKey.ArrowDown;
+
+    private float Axis(PhysicalKey positive, PhysicalKey negative) =>
+        (heldKeys.Contains(positive) ? 1 : 0) - (heldKeys.Contains(negative) ? 1 : 0);
+
+    private void UpdateCameraInput() {
+        if (!active || !IsFocused || camera == null || cameraUser == null || heldKeys.Count == 0) {
+            ClearInput();
+            return;
+        }
+
+        long now = Stopwatch.GetTimestamp();
+        float delta = (float)Math.Min(0.1, Stopwatch.GetElapsedTime(inputTick, now).TotalSeconds);
+        inputTick = now;
+        var before = camera.CFrame;
+        cameraUser.UpdateCamera(new Vector3(
+            Axis(PhysicalKey.D, PhysicalKey.A), Axis(PhysicalKey.E, PhysicalKey.Q), Axis(PhysicalKey.S, PhysicalKey.W)),
+            new Vector2(Axis(PhysicalKey.ArrowLeft, PhysicalKey.ArrowRight), Axis(PhysicalKey.ArrowUp, PhysicalKey.ArrowDown)), delta);
+        if (camera.CFrame.Position != before.Position || camera.CFrame.Rotation != before.Rotation) RequestFrame();
     }
 
     internal void RequestFrame() {
         if (workspace == null) return;
         needsFrame = true;
         if (!active) return;
-        if (gpu != null) {
-            gpu.RequestNextFrameRendering();
+        if (HasGpu) {
+            gpu?.RequestNextFrameRendering();
+            d3d?.RequestNextFrameRendering();
             if (!gpuReady) timer.Start();
         } else {
             timer.Start();
@@ -100,16 +188,14 @@ internal sealed class SceneViewport : Grid, IDisposable {
         gpuReady = true;
         message.IsVisible = false;
         timer.Stop();
-        StatusChanged?.Invoke("GPU texture");
-        Console.WriteLine("Viewport: GPU texture");
+        StatusChanged?.Invoke(d3d != null ? "GPU texture (D3D11)" : "GPU texture");
+        Console.WriteLine(d3d != null ? "Viewport: GPU texture (D3D11)" : "Viewport: GPU texture");
     }
 
     private void UseCpu(string reason) {
-        if (gpu == null) return;
+        if (!HasGpu) return;
         useCpu = true;
-        Children.Remove(gpu);
-        gpu = null;
-        gpuReady = false;
+        RemoveGpuViews();
         Console.Error.WriteLine($"Viewport using CPU transfer: {reason}");
         RequestFrame();
     }
@@ -120,9 +206,9 @@ internal sealed class SceneViewport : Grid, IDisposable {
             return;
         }
 
-        if (gpu != null) {
+        if (HasGpu) {
             if (!gpuReady && Stopwatch.GetElapsedTime(gpuStarted) >= TimeSpan.FromSeconds(3)) {
-                UseCpu("Avalonia did not provide a compatible OpenGL surface.");
+                UseCpu("Avalonia did not provide a compatible GPU surface in time.");
             }
             return;
         }
@@ -164,7 +250,7 @@ internal sealed class SceneViewport : Grid, IDisposable {
         var old = bitmap;
         bool firstFrame = old == null;
         if (bitmap == null || bitmap.PixelSize != size) {
-            bitmap = new WriteableBitmap(size, new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Opaque);
+            bitmap = new WriteableBitmap(size, new Avalonia.Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Opaque);
         }
         using (var buffer = bitmap.Lock()) {
             int stride = width * 4;
@@ -184,15 +270,24 @@ internal sealed class SceneViewport : Grid, IDisposable {
         if (firstFrame) Console.WriteLine("Viewport: CPU transfer");
     }
 
+    private void RemoveGpuViews() {
+        if (gpu is { } glView) {
+            gpu = null;
+            Children.Remove(glView);
+        }
+        if (d3d is { } d3dView) {
+            d3d = null;
+            d3dView.Dispose();
+            Children.Remove(d3dView);
+        }
+        gpuReady = false;
+    }
+
     private void StopRendering() {
         timer.Stop();
         needsFrame = false;
         readbackPending = false;
-        if (gpu != null) {
-            Children.Remove(gpu);
-            gpu = null;
-        }
-        gpuReady = false;
+        RemoveGpuViews();
         cpu?.Dispose();
         cpu = null;
         image.Source = null;
@@ -201,6 +296,8 @@ internal sealed class SceneViewport : Grid, IDisposable {
     }
 
     public void Dispose() {
+        ClearInput();
+        cameraUser = null;
         workspace = null;
         StopRendering();
     }

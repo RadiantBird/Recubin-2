@@ -144,7 +144,7 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
         swapChain = settings.SwapChain;
         drawable = true;
         Graphics.SetViewClear(0, (ushort)(ClearFlags.Color | ClearFlags.Depth), clearColor, 1.0f, 0);
-        string shaderBackend = rendererType == RendererType.Direct3D12 ? "d3d12" : "opengl";
+        string shaderBackend = rendererType is RendererType.Direct3D11 or RendererType.Direct3D12 ? "d3d12" : "opengl";
         var vertexShader = LoadShader(shaderBackend, "vs_cube.bin");
         var fragmentShader = LoadShader(shaderBackend, "fs_cube.bin");
         program = Graphics.CreateProgram(vertexShader, fragmentShader, true);

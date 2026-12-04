@@ -54,18 +54,48 @@ internal class User : Service {
         bool jumpDown = focused && keys[(int)SDL.Scancode.Space];
         bool jumpPressed = jumpDown && !jumpKeyDown;
         jumpKeyDown = jumpDown;
+        Vector3 movement = focused ? new(
+            (keys[(int)SDL.Scancode.D] ? 1 : 0) - (keys[(int)SDL.Scancode.A] ? 1 : 0),
+            (keys[(int)SDL.Scancode.E] ? 1 : 0) - (keys[(int)SDL.Scancode.Q] ? 1 : 0),
+            (keys[(int)SDL.Scancode.S] ? 1 : 0) - (keys[(int)SDL.Scancode.W] ? 1 : 0)) : Vector3.Zero;
+        Vector2 look = focused ? new(
+            (keys[(int)SDL.Scancode.Left] ? 1 : 0) - (keys[(int)SDL.Scancode.Right] ? 1 : 0),
+            (keys[(int)SDL.Scancode.Up] ? 1 : 0) - (keys[(int)SDL.Scancode.Down] ? 1 : 0)) : Vector2.Zero;
+
+        if (UpdateCamera(movement, look, delta) is not { } orbit || Camera is not { } camera ||
+            humanoid == null || humanoid.Parent != Character) return;
+
+        var (root, up) = orbit;
+        humanoid.FaceCamera(root, camera.Direction);
+        if (!focused) return;
+        if (jumpPressed) humanoid.Jump(physics, root, up);
+        Vector3 characterUp = Vector3.Transform(Vector3.UnitY, root.WorldCFrame.Rotation);
+        Vector3 forward = camera.Direction - characterUp * Vector3.Dot(camera.Direction, characterUp);
+        if (forward.LengthSquared() > 1e-8f) {
+            forward = Vector3.Normalize(forward);
+            Vector3 rightDirection = Vector3.Cross(forward, characterUp);
+            Vector3 characterMovement = forward * -movement.Z + rightDirection * movement.X;
+            if (characterMovement != Vector3.Zero) humanoid.Move(physics, root, Vector3.Normalize(characterMovement), characterUp, delta);
+        }
+    }
+
+    internal void ResetCameraOrbit() {
+        orbitRoot = null;
+        orbitCamera = null;
+    }
+
+    internal (Cube Root, Vector3 Up)? UpdateCamera(Vector3 movement, Vector2 look, float delta) {
         var camera = Camera;
         if (camera == null || camera.Mode == CameraMode.Programmable) {
-            orbitRoot = null;
-            orbitCamera = null;
-            return;
+            ResetCameraOrbit();
+            return null;
         }
-        float yaw = focused ? (keys[(int)SDL.Scancode.Left] ? 1 : 0) - (keys[(int)SDL.Scancode.Right] ? 1 : 0) : 0;
-        float pitch = focused ? (keys[(int)SDL.Scancode.Up] ? 1 : 0) - (keys[(int)SDL.Scancode.Down] ? 1 : 0) : 0;
 
-        if (camera.Mode == CameraMode.Character && Character != null && Root != null) {
-            var root = Root;
-            if (root == null || !float.IsFinite(UpVector.LengthSquared()) || UpVector.LengthSquared() < 1e-10f) return;
+        float yaw = look.X;
+        float pitch = look.Y;
+        if (camera.Mode == CameraMode.Character && Root is { } root) {
+            float upLengthSquared = UpVector.LengthSquared();
+            if (!float.IsFinite(upLengthSquared) || upLengthSquared < 1e-10f) return null;
             Vector3 up = Vector3.Normalize(UpVector);
             if (orbitRoot != root || orbitCamera != camera) {
                 orbitRoot = root;
@@ -88,33 +118,15 @@ internal class User : Service {
             Vector3 position = root.WorldPosition + orbitOffset;
             Matrix4x4.Invert(Matrix4x4.CreateLookAt(position, root.WorldPosition, up), out Matrix4x4 cameraWorld);
             camera.WorldCFrame = new CFrame(position, Quaternion.CreateFromRotationMatrix(cameraWorld));
-            if (humanoid != null && humanoid.Parent == Character) humanoid.FaceCamera(root, camera.Direction);
-            if (focused && humanoid != null && humanoid.Parent == Character) {
-                if (jumpPressed) humanoid.Jump(physics, root, up);
-                Vector3 characterUp = Vector3.Transform(Vector3.UnitY, root.WorldCFrame.Rotation);
-                Vector3 forward = camera.Direction - characterUp * Vector3.Dot(camera.Direction, characterUp);
-                if (forward.LengthSquared() > 1e-8f) {
-                    forward = Vector3.Normalize(forward);
-                    Vector3 rightDirection = Vector3.Normalize(Vector3.Cross(forward, characterUp));
-                    float forwardInput = (keys[(int)SDL.Scancode.W] ? 1 : 0) - (keys[(int)SDL.Scancode.S] ? 1 : 0);
-                    float rightInput = (keys[(int)SDL.Scancode.D] ? 1 : 0) - (keys[(int)SDL.Scancode.A] ? 1 : 0);
-                    Vector3 characterMovement = forward * forwardInput + rightDirection * rightInput;
-                    if (characterMovement != Vector3.Zero) humanoid.Move(physics, root, Vector3.Normalize(characterMovement), characterUp, delta);
-                }
-            }
-            return;
+            return (root, up);
         }
-        orbitRoot = null;
-        orbitCamera = null;
-        if (!focused) return;
+
+        ResetCameraOrbit();
         if (yaw != 0 || pitch != 0) camera.Rotate(new Vector3(pitch * camera.RotationSpeed * delta, yaw * camera.RotationSpeed * delta, 0));
-        Vector3 movement = new(
-            (keys[(int)SDL.Scancode.D] ? 1 : 0) - (keys[(int)SDL.Scancode.A] ? 1 : 0),
-            (keys[(int)SDL.Scancode.E] ? 1 : 0) - (keys[(int)SDL.Scancode.Q] ? 1 : 0),
-            (keys[(int)SDL.Scancode.S] ? 1 : 0) - (keys[(int)SDL.Scancode.W] ? 1 : 0));
         if (movement != Vector3.Zero) {
             movement = Vector3.Normalize(movement);
             camera.Position += Vector3.Transform(movement, camera.CFrame.Rotation) * (camera.MoveSpeed * delta);
         }
+        return null;
     }
 }

@@ -13,7 +13,7 @@ internal sealed partial class EditorWindow : Window {
     private readonly ObservableCollection<ExplorerEntry> roots = new();
     private Recubin.Application? scene;
     private Workspace? workspace;
-    private Camera? camera;
+    private User? previewUser;
     private string? scenePath;
     private bool refreshing;
     private bool dockLeft;
@@ -27,6 +27,7 @@ internal sealed partial class EditorWindow : Window {
         Viewport.ForceCpu = forceCpu;
         Viewport.StatusChanged += text => ViewportStatus.Text = text;
         Instance.TreeChanged += TreeChanged;
+        Deactivated += (_, _) => Viewport.ClearInput();
         Closed += (_, _) => {
             Instance.TreeChanged -= TreeChanged;
             Viewport.Dispose();
@@ -66,10 +67,20 @@ internal sealed partial class EditorWindow : Window {
             var loaded = new FileManager().Load(path);
             var workspaces = loaded.Children.Values.OfType<Workspace>().ToArray();
             workspace = workspaces.Length == 1 ? workspaces[0] : null;
-            var sceneCamera = loaded.Children.Values.OfType<User>().FirstOrDefault()?.Camera
-                ?? loaded.Children.Values.OfType<Camera>().FirstOrDefault();
-            camera = new Camera { Mode = CameraMode.Free };
-            if (sceneCamera != null) camera.CFrame = sceneCamera.WorldCFrame;
+            var sceneUser = loaded.Children.Values.OfType<User>().FirstOrDefault();
+            var sceneCamera = sceneUser?.Camera ?? loaded.Children.Values.OfType<Camera>().FirstOrDefault();
+            var camera = new Camera();
+            if (sceneCamera != null) {
+                camera.CFrame = sceneCamera.WorldCFrame;
+                camera.Mode = sceneCamera.Mode;
+                camera.MoveSpeed = sceneCamera.MoveSpeed;
+                camera.RotationSpeed = sceneCamera.RotationSpeed;
+                camera.LocalRotationOption = sceneCamera.LocalRotationOption;
+            }
+            previewUser = new User(camera) {
+                Character = sceneUser?.Character,
+                UpVector = sceneUser?.UpVector ?? Vector3.UnitY
+            };
 
             scene = loaded;
             scenePath = path;
@@ -78,10 +89,10 @@ internal sealed partial class EditorWindow : Window {
             DocumentName.Text = Path.GetFileName(path);
             ReloadButton.IsEnabled = true;
             FrameButton.IsEnabled = workspace != null;
-            Viewport.SetScene(workspace, camera);
+            Viewport.SetScene(workspace, previewUser);
             if (workspace != null) {
                 if (sceneCamera == null) FrameInstance(workspace);
-                SetStatus("Scene loaded.");
+                SetStatus("Scene loaded. Click the viewport to control the camera.");
             } else {
                 SetStatus("Viewport requires exactly one Workspace under Application.");
             }
@@ -125,7 +136,7 @@ internal sealed partial class EditorWindow : Window {
     }
 
     private void FrameInstance(Instance instance) {
-        if (camera == null) return;
+        if (previewUser is not { Camera: { } camera } user) return;
         Vector3 min = new(float.PositiveInfinity), max = new(float.NegativeInfinity);
         void Measure(Instance node) {
             if (node is BaseCube cube) {
@@ -142,6 +153,7 @@ internal sealed partial class EditorWindow : Window {
         var view = Matrix4x4.CreateLookAt(center + offset, center, Vector3.UnitY);
         Matrix4x4.Invert(view, out var world);
         camera.CFrame = new CFrame(center + offset, Quaternion.CreateFromRotationMatrix(world));
+        user.ResetCameraOrbit();
         Viewport.RequestFrame();
     }
 
