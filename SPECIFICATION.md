@@ -64,7 +64,7 @@
 - 読み込み対象は Instance、Workspace、Folder、Spatial、Model、BaseCube、Cube、MeshCube、Illusion、Humanoid、Camera、User。読み込める値は Workspace の Gravity、Spatial の Position と Rotation、BaseCube の Size・Color・Transparency・Anchored・CanCollide・CanTouch、Cube の Shape、Camera の Mode・MoveSpeed・RotationSpeed・LocalRotationOption、User の UpVector。省略時はクラスの既定値を使う。
 - 位置・重力・サイズ・上方向は `[x, y, z]`、色は `[r, g, b]`、回転はクォータニオン `[x, y, z, w]`、LocalRotationOption は真偽値の `[x, y, z]` で指定する。位置と回転はローカル変換として合成する。Model の中心は既存の規則で更新され、子のワールド変換は保たれる。
 - Model の PrimaryCube と User の Camera・Character は、`/Workspace/Character/Root` のように Application 直下から名前をたどる。名前中の `~` と `/` はそれぞれ `~0` と `~1` で表す。参照は全インスタンスの構築後に解決し、省略または `null` で未設定にできる。旧バージョン、同じ親の下の同名、未対応クラス・プロパティ、無効な参照などは読み込みエラーとする。
-- 内部サービスの FileManager が読み込みと Windows のファイル選択を担当する。選択をキャンセルした場合は空文字列を返す。保存はエディター構築まで保留する。
+- 内部サービスの FileManager が読み込みと Windows のファイル選択を担当する。選択をキャンセルした場合は空文字列を返す。保存は同じ `.rcbn` v2 形式でファイルに書き出す。
 
 ```yaml
 recubin:
@@ -91,6 +91,14 @@ Application:
 - Explorer は読み込んだ Application とその子を表示する。起動直後は空。Viewport は Application 直下に Workspace が一つあるときに、既存レンダラーでシーンを描画する。左右のドック位置、分割幅、タブ表示を変更できる。
 - Viewport をクリックしてフォーカスすると、User と共通のカメラ操作を使える。Free は WASD で移動、Q/E で下降・上昇、矢印キーで回転する。Character は参照先の Root を中心に矢印キーで周回し、Character または Root がなければ Free と同じ操作になる。Programmable ではキー操作を受け付けない。操作の対象はプレビュー用カメラで、シーンのカメラやキャラクターは書き換えない。
 - Windows のエディターは Direct3D 11 の DXGI 共有テクスチャを優先する。Linux は Avalonia の X11 バックエンドを使い、互換性のある EGL/OpenGL コンテキストで合成用テクスチャを共有する。どちらも共有を利用できない場合は、オフスクリーン描画を CPU に読み戻して表示する。`--cpu-viewport` で CPU 転送を指定できる。ビューポートは読み込んだ状態をプレビューし、物理シミュレーションは進めない。
+
+- Explorer の下に Properties パネルがあり、選択中の Instance の名前とシーンに保存される値を編集できる。ベクトルなどの成分はカンマ区切り、参照は Application 基準のパスで入力する。Save は現在のファイルに書き込み、Save As は保存先を選ぶ。未保存の状態で閉じる・読み直す・別のシーンを開く場合は確認する。
+
+## ギズモ
+
+- Explorer で単一の Spatial を選び、Toolbar の Move / Rotate / Resize と World / Local を選ぶ。Move は正負 6 軸、Rotate は 3 軸のリング、Resize は Size を持つ BaseCube の 6 方向のハンドルを使う。ドラッグ中はカメラのキー操作を止め、Esc・フォーカス喪失・ポインターキャプチャ喪失で元の状態に戻す。
+- Move・Rotate・Resize のスナップは独立して設定できる。初期は有効で、それぞれ 1 stud・15 度・1 stud。増分はドラッグ開始時からの差分に適用する。
+- Local の拡縮では反対側の面を固定する。回転した BaseCube を World で拡縮するときは反対側の投影境界を固定し、世界軸への投影に応じてローカル寸法を変える。せん断は行わない。
 
 ## 現在のデモシーン
 

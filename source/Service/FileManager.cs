@@ -60,7 +60,75 @@ internal sealed class FileManager : InterService {
     }
 
     internal void Save(string path, Application application) {
-        throw new NotSupportedException("Saving scenes will be supported by the editor.");
+        if (!string.Equals(Path.GetExtension(path), ".rcbn", StringComparison.OrdinalIgnoreCase)) {
+            throw new InvalidDataException($"'{path}': expected a .rcbn scene file.");
+        }
+        var document = new YamlMappingNode {
+            { "recubin", new YamlMappingNode { { "type", "scene" }, { "version", "2" } } },
+            { "Application", WriteInstance(application, application) }
+        };
+        string destination = Path.GetFullPath(path);
+        string temporary = Path.Combine(Path.GetDirectoryName(destination)!, $".{Guid.NewGuid():N}.tmp");
+        try {
+            using (var file = new FileStream(temporary, FileMode.CreateNew))
+            using (var writer = new StreamWriter(file)) {
+                new YamlStream(new YamlDocument(document)).Save(writer, assignAnchors: false);
+            }
+            File.Move(temporary, destination, overwrite: true);
+        }
+        finally {
+            if (File.Exists(temporary)) File.Delete(temporary);
+        }
+    }
+
+    private static YamlMappingNode WriteInstance(Application root, Instance owner) {
+        var node = new YamlMappingNode();
+        if (owner != root) {
+            node.Add("ClassName", owner.GetType().Name);
+            node.Add("Name", new YamlScalarNode(owner.Name) { Style = ScalarStyle.DoubleQuoted });
+        }
+        var values = new YamlMappingNode();
+        foreach (var (name, definition) in PropertyRegistry.For(owner)) {
+            if (definition is PropertyRegistry.ReferenceProperty reference) {
+                if (reference.Target(owner) is { } target) values.Add(name, ReferencePath(root, target));
+            } else {
+                values.Add(name, definition.Write(owner));
+            }
+        }
+        if (values.Children.Count > 0) node.Add("Properties", values);
+        if (owner.Children.Count > 0) {
+            node.Add("Children", new YamlSequenceNode(owner.Children.Values.Select(child => WriteInstance(root, child))));
+        }
+        return node;
+    }
+
+    internal static string ReferencePath(Application root, Instance target) {
+        var segments = new Stack<string>();
+        for (Instance? item = target; item != root; item = item.Parent) {
+            if (item == null) throw new InvalidDataException("The reference target is outside this scene.");
+            segments.Push(item.Name.Replace("~", "~0").Replace("/", "~1"));
+        }
+        if (segments.Count == 0) throw new InvalidDataException("A reference cannot target the application root.");
+        return "/" + string.Join('/', segments);
+    }
+
+    internal static void EditProperty(Application root, Instance owner, string name, PropertyRegistry.Property definition, YamlNode value) {
+        switch (definition) {
+            case PropertyRegistry.ValueProperty property:
+                property.Apply(owner, value);
+                break;
+            case PropertyRegistry.TransformProperty transform:
+                var spatial = (Spatial)owner;
+                spatial.CFrame = transform.Read(spatial.CFrame, value);
+                break;
+            case PropertyRegistry.ReferenceProperty reference:
+                if (IsNull(value)) reference.Apply(owner, null, "", value);
+                else {
+                    var (target, path) = ResolveReference(root, name, value);
+                    reference.Apply(owner, target, path, value);
+                }
+                break;
+        }
     }
 
     // Call on the SDL main thread after video initialization.

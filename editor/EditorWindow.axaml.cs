@@ -15,19 +15,54 @@ internal sealed partial class EditorWindow : Window {
     private Workspace? workspace;
     private User? previewUser;
     private string? scenePath;
+    private bool dirty;
+    private bool discardConfirmed;
+    private bool confirmingDiscard;
     private bool refreshing;
     private bool dockLeft;
     private bool tabbed;
     private bool explorerTabSelected;
     private double explorerWidth = 280;
+    private GizmoMode gizmoMode = GizmoMode.Move;
+    private bool localGizmoAxes;
 
     internal EditorWindow(string? initialPath, bool forceCpu) {
         InitializeComponent();
         Explorer.ItemsSource = roots;
         Viewport.ForceCpu = forceCpu;
         Viewport.StatusChanged += text => ViewportStatus.Text = text;
+        Viewport.TransformCommitted += () => {
+            SetDirty(true);
+            Properties.RefreshValues();
+        };
+        Properties.Error += SetStatus;
+        Properties.Edited += owner => {
+            SetDirty(true);
+            if (roots.Count != 0) roots[0].Refresh();
+            if (owner is Camera or User) UpdatePreview();
+            Viewport.RequestFrame();
+            SetStatus($"Updated {owner.Name}.");
+        };
+        Closing += async (_, e) => {
+            if (!dirty || discardConfirmed) return;
+            e.Cancel = true;
+            if (await ConfirmDiscardAsync()) {
+                discardConfirmed = true;
+                Close();
+            }
+        };
         Instance.TreeChanged += TreeChanged;
-        Deactivated += (_, _) => Viewport.ClearInput();
+        Deactivated += (_, _) => {
+            Viewport.ClearInput();
+            Viewport.CancelGizmo();
+        };
+        foreach (var checkbox in new[] { MoveSnap, RotateSnap, ResizeSnap }) {
+            checkbox.IsCheckedChanged += (_, _) => ApplyGizmoSettings();
+        }
+        foreach (var input in new[] { MoveIncrement, RotateIncrement, ResizeIncrement }) {
+            input.ValueChanged += (_, _) => ApplyGizmoSettings();
+        }
+        ApplyGizmoSettings();
         Closed += (_, _) => {
             Instance.TreeChanged -= TreeChanged;
             Viewport.Dispose();
@@ -47,7 +82,9 @@ internal sealed partial class EditorWindow : Window {
                 FileTypeFilter = [new FilePickerFileType("Recubin Scene") { Patterns = ["*.rcbn"] }]
             });
             if (files.Count == 0) return;
-            if (files[0].TryGetLocalPath() is { } path) LoadScene(path);
+            if (files[0].TryGetLocalPath() is { } path) {
+                if (await ConfirmDiscardAsync()) LoadScene(path);
+            }
             else SetStatus("Select a .rcbn file on the local filesystem.");
         }
         catch (Exception ex) {
@@ -58,8 +95,80 @@ internal sealed partial class EditorWindow : Window {
         }
     }
 
-    private void ReloadClicked(object? sender, RoutedEventArgs e) {
-        if (scenePath != null) LoadScene(scenePath);
+    private async void ReloadClicked(object? sender, RoutedEventArgs e) {
+        if (scenePath != null && await ConfirmDiscardAsync()) LoadScene(scenePath);
+    }
+
+    private void SaveClicked(object? sender, RoutedEventArgs e) {
+        if (scenePath != null) SaveScene(scenePath);
+    }
+
+    private async void SaveAsClicked(object? sender, RoutedEventArgs e) {
+        if (scene == null) return;
+        try {
+            var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions {
+                Title = "Save Recubin Scene",
+                SuggestedFileName = Path.GetFileName(scenePath),
+                DefaultExtension = "rcbn",
+                ShowOverwritePrompt = true,
+                FileTypeChoices = [new FilePickerFileType("Recubin Scene") { Patterns = ["*.rcbn"] }]
+            });
+            if (file == null) return;
+            if (file.TryGetLocalPath() is { } path) SaveScene(path);
+            else SetStatus("Choose a local path for the scene.");
+        }
+        catch (Exception ex) {
+            SetStatus($"Save failed: {ex.Message}");
+        }
+    }
+
+    private void SaveScene(string path) {
+        if (scene == null) return;
+        try {
+            new FileManager().Save(path, scene);
+            scenePath = path;
+            SetDirty(false);
+            SetStatus($"Saved {Path.GetFileName(path)}.");
+        }
+        catch (Exception ex) {
+            SetStatus($"Save failed: {ex.Message}");
+        }
+    }
+
+    private void SetDirty(bool value) {
+        dirty = value;
+        DocumentName.Text = $"{Path.GetFileName(scenePath)}{(dirty ? " *" : "")}";
+    }
+
+    private async Task<bool> ConfirmDiscardAsync() {
+        if (!dirty) return true;
+        if (confirmingDiscard) return false;
+        confirmingDiscard = true;
+        try {
+            var cancel = new Button { Content = "Cancel", IsCancel = true, IsDefault = true };
+            var discard = new Button { Content = "Discard" };
+            var dialog = new Window {
+                Title = "Unsaved changes", Width = 340, SizeToContent = SizeToContent.Height,
+                CanResize = false, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Content = new StackPanel {
+                    Margin = new Avalonia.Thickness(16), Spacing = 12,
+                    Children = {
+                        new TextBlock { Text = "Discard unsaved changes to this scene?" },
+                        new StackPanel {
+                            Orientation = Avalonia.Layout.Orientation.Horizontal, Spacing = 8,
+                            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right,
+                            Children = { cancel, discard }
+                        }
+                    }
+                }
+            };
+            cancel.Click += (_, _) => dialog.Close(false);
+            discard.Click += (_, _) => dialog.Close(true);
+            return await dialog.ShowDialog<bool>(this);
+        }
+        finally {
+            confirmingDiscard = false;
+        }
     }
 
     private void LoadScene(string path) {
@@ -86,7 +195,9 @@ internal sealed partial class EditorWindow : Window {
             scenePath = path;
             roots.Clear();
             roots.Add(new ExplorerEntry(loaded));
-            DocumentName.Text = Path.GetFileName(path);
+            SetDirty(false);
+            SaveButton.IsEnabled = SaveAsButton.IsEnabled = true;
+            Properties.ShowInstance(scene, null);
             ReloadButton.IsEnabled = true;
             FrameButton.IsEnabled = workspace != null;
             Viewport.SetScene(workspace, previewUser);
@@ -127,12 +238,63 @@ internal sealed partial class EditorWindow : Window {
     }
 
     private void ExplorerSelectionChanged(object? sender, SelectionChangedEventArgs e) {
-        if (Explorer.SelectedItem is ExplorerEntry entry) SetStatus($"{entry.Name}  ·  {entry.ClassName}");
+        var entry = Explorer.SelectedItem as ExplorerEntry;
+        Viewport.SetGizmoTarget(entry?.Instance as Spatial);
+        Properties.ShowInstance(scene, entry?.Instance);
+        if (entry != null) SetStatus($"{entry.Name}  ·  {entry.ClassName}");
+    }
+
+    private void MoveGizmoClicked(object? sender, RoutedEventArgs e) => SetGizmoMode(GizmoMode.Move);
+    private void RotateGizmoClicked(object? sender, RoutedEventArgs e) => SetGizmoMode(GizmoMode.Rotate);
+    private void ResizeGizmoClicked(object? sender, RoutedEventArgs e) => SetGizmoMode(GizmoMode.Resize);
+
+    private void SetGizmoMode(GizmoMode mode) {
+        gizmoMode = mode;
+        ApplyGizmoSettings();
+        if (mode == GizmoMode.Resize && Explorer.SelectedItem is ExplorerEntry entry &&
+            !GizmoTransform.CanResize(entry.Instance as Spatial)) {
+            SetStatus("Select an instance with a positive Size to resize it.");
+        }
+    }
+
+    private void GizmoSpaceClicked(object? sender, RoutedEventArgs e) {
+        localGizmoAxes = !localGizmoAxes;
+        ApplyGizmoSettings();
+    }
+
+    private void ApplyGizmoSettings() {
+        MoveGizmoButton.Classes.Set("active", gizmoMode == GizmoMode.Move);
+        RotateGizmoButton.Classes.Set("active", gizmoMode == GizmoMode.Rotate);
+        ResizeGizmoButton.Classes.Set("active", gizmoMode == GizmoMode.Resize);
+        GizmoSpaceButton.Content = localGizmoAxes ? "Local" : "World";
+        GizmoSpaceButton.Classes.Set("active", localGizmoAxes);
+        var (enabled, increment) = gizmoMode switch {
+            GizmoMode.Rotate => (RotateSnap.IsChecked, RotateIncrement.Value ?? 15m),
+            GizmoMode.Resize => (ResizeSnap.IsChecked, ResizeIncrement.Value ?? 1m),
+            _ => (MoveSnap.IsChecked, MoveIncrement.Value ?? 1m)
+        };
+        Viewport.SetGizmoSettings(new GizmoSettings(gizmoMode, localGizmoAxes, enabled == true ? (float)increment : 0));
     }
 
     private void FrameClicked(object? sender, RoutedEventArgs e) {
         if (Explorer.SelectedItem is ExplorerEntry entry) FrameInstance(entry.Instance);
         else if (workspace != null) FrameInstance(workspace);
+    }
+
+    private void UpdatePreview() {
+        if (scene == null || previewUser?.Camera is not { } view) return;
+        var user = scene.Children.Values.OfType<User>().FirstOrDefault();
+        var authored = user?.Camera ?? scene.Children.Values.OfType<Camera>().FirstOrDefault();
+        if (authored != null) {
+            view.CFrame = authored.WorldCFrame;
+            view.Mode = authored.Mode;
+            view.MoveSpeed = authored.MoveSpeed;
+            view.RotationSpeed = authored.RotationSpeed;
+            view.LocalRotationOption = authored.LocalRotationOption;
+        }
+        previewUser.Character = user?.Character;
+        previewUser.UpVector = user?.UpVector ?? Vector3.UnitY;
+        previewUser.ResetCameraOrbit();
     }
 
     private void FrameInstance(Instance instance) {

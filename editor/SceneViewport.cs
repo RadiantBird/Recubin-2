@@ -13,6 +13,8 @@ namespace Recubin.Editor;
 
 internal sealed class SceneViewport : Grid, IDisposable {
     private readonly Image image = new() { Stretch = Stretch.Uniform };
+    private readonly GizmoOverlay gizmo = new() { IsHitTestVisible = false, ClipToBounds = true };
+    private IPointer? gizmoPointer;
     private readonly TextBlock message = new() {
         Text = "Open a .rcbn scene to preview it.",
         HorizontalAlignment = HorizontalAlignment.Center,
@@ -39,24 +41,31 @@ internal sealed class SceneViewport : Grid, IDisposable {
 
     internal bool ForceCpu { get; set; }
     internal event Action<string>? StatusChanged;
+    internal event Action? TransformCommitted;
 
     public SceneViewport() {
         Focusable = true;
         Background = Brushes.Transparent;
         Children.Add(image);
         Children.Add(message);
+        Children.Add(gizmo);
         timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
         timer.Tick += (_, _) => UpdateFrame();
         inputTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
         inputTimer.Tick += (_, _) => UpdateCameraInput();
-        SizeChanged += (_, _) => RequestFrame();
+        SizeChanged += (_, _) => {
+            CancelGizmo();
+            RequestFrame();
+        };
     }
 
     internal void SetScene(Workspace? scene, User user) {
+        SetGizmoTarget(null);
         ClearInput();
         workspace = scene;
         cameraUser = user;
         camera = user.Camera;
+        gizmo.Camera = scene != null ? camera : null;
         if (scene == null || camera is not { } view) {
             StopRendering();
             message.Text = "No Workspace to preview.";
@@ -106,18 +115,85 @@ internal sealed class SceneViewport : Grid, IDisposable {
             if (HasGpu && !gpuReady) gpuStarted = Stopwatch.GetTimestamp();
             RequestFrame();
         } else {
+            CancelGizmo();
             ClearInput();
             timer.Stop();
         }
     }
 
+    internal void SetGizmoTarget(Spatial? target) {
+        if (ReferenceEquals(gizmo.Target, target)) return;
+        CancelGizmo();
+        gizmo.Target = target;
+        gizmo.ClearHover();
+    }
+
+    internal void SetGizmoSettings(GizmoSettings settings) {
+        if (gizmo.Settings == settings) return;
+        CancelGizmo();
+        gizmo.Settings = settings;
+        gizmo.ClearHover();
+    }
+
     protected override void OnPointerPressed(PointerPressedEventArgs e) {
         base.OnPointerPressed(e);
-        if (active && workspace != null) Focus();
+        if (!active || workspace == null) return;
+        Focus();
+        if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed && gizmo.Begin(e.GetPosition(this))) {
+            ClearInput();
+            gizmoPointer = e.Pointer;
+            e.Pointer.Capture(this);
+            e.Handled = true;
+        }
+    }
+
+    protected override void OnPointerMoved(PointerEventArgs e) {
+        base.OnPointerMoved(e);
+        if (gizmoPointer == e.Pointer) {
+            if (gizmo.UpdateDrag(e.GetPosition(this))) RequestFrame();
+            e.Handled = true;
+        } else {
+            gizmo.Hover(e.GetPosition(this));
+        }
+    }
+
+    protected override void OnPointerExited(PointerEventArgs e) {
+        base.OnPointerExited(e);
+        gizmo.ClearHover();
+    }
+
+    protected override void OnPointerReleased(PointerReleasedEventArgs e) {
+        base.OnPointerReleased(e);
+        if (gizmoPointer != e.Pointer || e.InitialPressMouseButton != MouseButton.Left) return;
+        gizmo.UpdateDrag(e.GetPosition(this));
+        bool changed = gizmo.HasTransformChange;
+        FinishGizmo(cancel: false);
+        if (changed) TransformCommitted?.Invoke();
+        e.Handled = true;
+    }
+
+    protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e) {
+        base.OnPointerCaptureLost(e);
+        if (gizmoPointer == e.Pointer) CancelGizmo();
+    }
+
+    internal void CancelGizmo() => FinishGizmo(cancel: true);
+
+    private void FinishGizmo(bool cancel) {
+        if (!gizmo.End(cancel)) return;
+        var pointer = gizmoPointer;
+        gizmoPointer = null;
+        if (pointer?.Captured == this) pointer.Capture(null);
+        RequestFrame();
     }
 
     protected override void OnKeyDown(KeyEventArgs e) {
         base.OnKeyDown(e);
+        if (gizmo.IsDragging) {
+            if (e.Key == Key.Escape) CancelGizmo();
+            e.Handled = true;
+            return;
+        }
         if (!active || !IsFocused || workspace == null || camera is null or { Mode: CameraMode.Programmable } ||
             (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Alt | KeyModifiers.Meta)) != 0 ||
             !IsCameraKey(e.PhysicalKey)) return;
@@ -139,6 +215,7 @@ internal sealed class SceneViewport : Grid, IDisposable {
 
     protected override void OnLostFocus(FocusChangedEventArgs e) {
         base.OnLostFocus(e);
+        CancelGizmo();
         ClearInput();
     }
 
@@ -171,6 +248,7 @@ internal sealed class SceneViewport : Grid, IDisposable {
     }
 
     internal void RequestFrame() {
+        gizmo.InvalidateVisual();
         if (workspace == null) return;
         needsFrame = true;
         if (!active) return;
@@ -296,6 +374,7 @@ internal sealed class SceneViewport : Grid, IDisposable {
     }
 
     public void Dispose() {
+        CancelGizmo();
         ClearInput();
         cameraUser = null;
         workspace = null;

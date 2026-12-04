@@ -41,6 +41,30 @@
       <Setter Property="BorderBrush" Value="{DynamicResource Navy}" />
       <Setter Property="Opacity" Value="0.55" />
     </Style>
+    <Style Selector="NumericUpDown">
+      <Setter Property="Background" Value="{DynamicResource Gray}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Navy}" />
+      <Setter Property="Foreground" Value="{DynamicResource White}" />
+      <Setter Property="CornerRadius" Value="5" />
+    </Style>
+    <Style Selector="NumericUpDown /template/ TextBox#PART_TextBox:focus /template/ Border#PART_BorderElement">
+      <Setter Property="Background" Value="{DynamicResource Gray}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Blue}" />
+    </Style>
+    <Style Selector="CheckBox">
+      <Setter Property="CornerRadius" Value="4" />
+    </Style>
+    <Style Selector="CheckBox /template/ Border#NormalRectangle">
+      <Setter Property="BorderBrush" Value="{DynamicResource Blue}" />
+      <Setter Property="Background" Value="{DynamicResource Navy}" />
+    </Style>
+    <Style Selector="CheckBox:checked /template/ Border#NormalRectangle">
+      <Setter Property="Background" Value="{DynamicResource Cyan}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Cyan}" />
+    </Style>
+    <Style Selector="CheckBox:checked /template/ Path#CheckGlyph">
+      <Setter Property="Fill" Value="{DynamicResource Gray}" />
+    </Style>
     <Style Selector="TreeViewItem" x:DataType="editor:ExplorerEntry">
       <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}" />
       <Setter Property="MinHeight" Value="25" />
@@ -54,11 +78,13 @@
     </Style>
   </Window.Styles>
 
-  <Grid RowDefinitions="46,Auto,*,26">
+  <Grid RowDefinitions="46,Auto,Auto,*,26">
     <Border BorderBrush="{DynamicResource Navy}" BorderThickness="0,0,0,1" Padding="10,0">
       <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
         <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
           <Button x:Name="OpenButton" Click="OpenClicked" Content="Open…" />
+          <Button x:Name="SaveButton" Click="SaveClicked" Content="Save" IsEnabled="False" />
+          <Button x:Name="SaveAsButton" Click="SaveAsClicked" Content="Save As…" IsEnabled="False" />
           <Button x:Name="ReloadButton" Click="ReloadClicked" Content="Reload" IsEnabled="False" />
           <Button x:Name="FrameButton" Click="FrameClicked" Content="Frame" IsEnabled="False"
                   ToolTip.Tip="Frame the selected instance or the scene" />
@@ -73,7 +99,37 @@
       </Grid>
     </Border>
 
-    <Border x:Name="TabBar" Grid.Row="1" IsVisible="False" BorderBrush="{DynamicResource Navy}"
+    <Border Grid.Row="1" BorderBrush="{DynamicResource Navy}" BorderThickness="0,0,0,1" Padding="10,3">
+      <WrapPanel Orientation="Horizontal">
+        <StackPanel Orientation="Horizontal" Spacing="5" Margin="0,1,12,1">
+          <Button x:Name="MoveGizmoButton" Click="MoveGizmoClicked" Content="Move" />
+          <Button x:Name="RotateGizmoButton" Click="RotateGizmoClicked" Content="Rotate" />
+          <Button x:Name="ResizeGizmoButton" Click="ResizeGizmoClicked" Content="Resize" ToolTip.Tip="Resize a selected cube from one side" />
+          <Button x:Name="GizmoSpaceButton" Click="GizmoSpaceClicked" Content="World" MinWidth="56"
+                  ToolTip.Tip="Switch between World and Local axes" />
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" Spacing="5" Margin="0,1,10,1">
+          <CheckBox x:Name="MoveSnap" IsChecked="True" Content="Move snap" VerticalAlignment="Center" />
+          <NumericUpDown x:Name="MoveIncrement" Value="1" Minimum="0.001" Increment="0.1" FormatString="0.000"
+                         Width="78" ShowButtonSpinner="False" AutomationProperties.Name="Move increment in studs" />
+          <TextBlock Text="studs" VerticalAlignment="Center" />
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" Spacing="5" Margin="0,1,10,1">
+          <CheckBox x:Name="RotateSnap" IsChecked="True" Content="Rotate snap" VerticalAlignment="Center" />
+          <NumericUpDown x:Name="RotateIncrement" Value="15" Minimum="0.001" Increment="1" FormatString="0.000"
+                         Width="78" ShowButtonSpinner="False" AutomationProperties.Name="Rotate increment in degrees" />
+          <TextBlock Text="°" VerticalAlignment="Center" />
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" Spacing="5" Margin="0,1,10,1">
+          <CheckBox x:Name="ResizeSnap" IsChecked="True" Content="Resize snap" VerticalAlignment="Center" />
+          <NumericUpDown x:Name="ResizeIncrement" Value="1" Minimum="0.001" Increment="0.1" FormatString="0.000"
+                         Width="78" ShowButtonSpinner="False" AutomationProperties.Name="Resize increment in studs" />
+          <TextBlock Text="studs" VerticalAlignment="Center" />
+        </StackPanel>
+      </WrapPanel>
+    </Border>
+
+    <Border x:Name="TabBar" Grid.Row="2" IsVisible="False" BorderBrush="{DynamicResource Navy}"
             BorderThickness="0,0,0,1" Padding="8,3">
       <StackPanel Orientation="Horizontal" Spacing="5">
         <Button x:Name="ViewportTab" Click="ViewportTabClicked" Content="Viewport" />
@@ -81,7 +137,7 @@
       </StackPanel>
     </Border>
 
-    <Grid x:Name="Panels" Grid.Row="2" ColumnDefinitions="*,5,280">
+    <Grid x:Name="Panels" Grid.Row="3" ColumnDefinitions="*,5,280">
       <Grid x:Name="ViewportPane" RowDefinitions="29,*" ClipToBounds="True">
         <Border BorderBrush="{DynamicResource Navy}" BorderThickness="0,0,0,1" Padding="10,0">
           <TextBlock Text="Viewport" VerticalAlignment="Center" FontWeight="SemiBold" />
@@ -92,12 +148,12 @@
       <GridSplitter x:Name="Splitter" Grid.Column="1" Background="{DynamicResource Navy}"
                     ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" />
 
-      <Grid x:Name="ExplorerPane" Grid.Column="2" RowDefinitions="29,*" ClipToBounds="True">
+      <Grid x:Name="ExplorerPane" Grid.Column="2" RowDefinitions="29,*,5,*" ClipToBounds="True">
         <Border BorderBrush="{DynamicResource Navy}" BorderThickness="0,0,0,1" Padding="10,0">
           <TextBlock Text="Explorer" VerticalAlignment="Center" FontWeight="SemiBold" />
         </Border>
         <TreeView x:Name="Explorer" Grid.Row="1" Padding="4" Background="{DynamicResource Gray}"
-                  SelectionChanged="ExplorerSelectionChanged">
+                  SelectionMode="Single" SelectionChanged="ExplorerSelectionChanged">
           <TreeView.ItemTemplate>
             <TreeDataTemplate x:DataType="editor:ExplorerEntry" ItemsSource="{Binding Children}">
               <StackPanel Orientation="Horizontal" Spacing="8">
@@ -108,10 +164,17 @@
             </TreeDataTemplate>
           </TreeView.ItemTemplate>
         </TreeView>
+        <GridSplitter Grid.Row="2" Background="{DynamicResource Navy}" ResizeDirection="Rows" ResizeBehavior="PreviousAndNext" />
+        <Grid Grid.Row="3" RowDefinitions="29,*" ClipToBounds="True">
+          <Border BorderBrush="{DynamicResource Navy}" BorderThickness="0,0,0,1" Padding="10,0">
+            <TextBlock Text="Properties" VerticalAlignment="Center" FontWeight="SemiBold" />
+          </Border>
+          <editor:PropertyInspector x:Name="Properties" Grid.Row="1" />
+        </Grid>
       </Grid>
     </Grid>
 
-    <Border Grid.Row="3" BorderBrush="{DynamicResource Navy}" BorderThickness="0,1,0,0" Padding="10,0">
+    <Border Grid.Row="4" BorderBrush="{DynamicResource Navy}" BorderThickness="0,1,0,0" Padding="10,0">
       <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
         <TextBlock x:Name="Status" Text="Open a .rcbn scene to begin." TextTrimming="CharacterEllipsis"
                    VerticalAlignment="Center" />
