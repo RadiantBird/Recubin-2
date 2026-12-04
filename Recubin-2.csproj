@@ -24,13 +24,21 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Remove="editor/**/*.cs" />
+    <InternalsVisibleTo Include="Recubin.Editor" />
   </ItemGroup>
   <ItemGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">
-    <BgfxShader Include="shaders/vs_cube.sc" Type="vertex" Platform="windows" Profile="s_5_0" Out="$(OutDir)shaders/d3d12/vs_cube.bin" />
-    <BgfxShader Include="shaders/fs_cube.sc" Type="fragment" Platform="windows" Profile="s_5_0" Out="$(OutDir)shaders/d3d12/fs_cube.bin" />
+    <BgfxShader Include="shaders/vs_cube.sc" Type="vertex" Platform="windows" Profile="s_5_0" Out="$(OutDir)shaders/d3d12/vs_cube.bin" TargetPath="shaders/d3d12/vs_cube.bin" />
+    <BgfxShader Include="shaders/fs_cube.sc" Type="fragment" Platform="windows" Profile="s_5_0" Out="$(OutDir)shaders/d3d12/fs_cube.bin" TargetPath="shaders/d3d12/fs_cube.bin" />
   </ItemGroup>
   <ItemGroup>
-    <BgfxShader Include="shaders/vs_cube.sc" Type="vertex" Platform="linux" Profile="330" Out="$(OutDir)shaders/opengl/vs_cube.bin" />
-    <BgfxShader Include="shaders/fs_cube.sc" Type="fragment" Platform="linux" Profile="330" Out="$(OutDir)shaders/opengl/fs_cube.bin" />
+    <BgfxShader Include="shaders/vs_cube.sc" Type="vertex" Platform="linux" Profile="330" Out="$(OutDir)shaders/opengl/vs_cube.bin" TargetPath="shaders/opengl/vs_cube.bin" />
+    <BgfxShader Include="shaders/fs_cube.sc" Type="fragment" Platform="linux" Profile="330" Out="$(OutDir)shaders/opengl/fs_cube.bin" TargetPath="shaders/opengl/fs_cube.bin" />
   </ItemGroup>
+  <Target Name="SetBgfxShaderTargetPaths" AfterTargets="BgfxCompileShaders" BeforeTargets="AssignTargetPaths">
+    <ItemGroup>
+      <Content Remove="@(BgfxShader->'%(Out)')" />
+      <Content Include="%(BgfxShader.Out)" TargetPath="%(BgfxShader.TargetPath)"
+               CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
 </Project>

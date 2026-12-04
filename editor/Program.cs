@@ -1,6 +1,7 @@
 using Avalonia;
+using Avalonia.OpenGL;
 
-namespace Recubin;
+namespace Recubin.Editor;
 
 internal static class Program {
     [STAThread]
@@ -9,6 +10,9 @@ internal static class Program {
     }
 
     public static AppBuilder BuildAvaloniaApp() {
-        return AppBuilder.Configure<EditorApp>().UsePlatformDetect();
+        return AppBuilder.Configure<EditorApp>().UsePlatformDetect().With(new X11PlatformOptions {
+            RenderingMode = [X11RenderingMode.Egl, X11RenderingMode.Software],
+            GlProfiles = [new GlVersion(GlProfileType.OpenGL, 4, 0), new GlVersion(GlProfileType.OpenGL, 3, 3)]
+        });
     }
 }

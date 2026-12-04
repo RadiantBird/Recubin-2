@@ -11,7 +11,7 @@
 - `Main()` がメインループを所有する。入力、物理、描画のサービスに独立したメインループを設けない。
 - エンジンの NuGet 直接依存バージョンは `Recubin-2.csproj` に固定する。SDL3、bgfx、BepuPhysics2、ImGui.NET、miniaudio、StbImageSharp、Luau のバインディング、YamlDotNetを参照する。参照の存在は、すべての機能の実装完了を意味しない。
 - エンジンのウィンドウは SDL3 を使う。Windows は Direct3D 12、Linux x64 は X11 または Wayland 上の OpenGL を使う。Linux のビルドでは GLSL シェーダーを生成し、Wine を必要としない。
-- エディターの土台はソリューション内の独立した `editor/Recubin.Editor.csproj`。エンジンと同じ .NET 11 を使い、Windows と Linux 向けの Avalonia.Desktop をバージョン固定で参照する。現段階では起動設定のみを持つ。
+- エディターの土台はソリューション内の独立した `editor/Recubin.Editor.csproj`。エンジンと同じ .NET 11 を使い、Windows と Linux 向けの Avalonia.Desktop をバージョン固定で参照する。
 
 ## Instance と親子関係
 
@@ -82,6 +82,12 @@ Application:
             Size: [30, 2, 30]
             Anchored: true
 ```
+
+## エディター
+
+- `dotnet run --project editor/Recubin.Editor.csproj -- scene.rcbn` でエディターを起動する。パスを省略して Toolbar の Open からシーンを開くこともできる。Reload はファイルから読み直す。Frame は選択した Instance またはシーンを表示範囲に収める。
+- Explorer は読み込んだ Application とその子を表示する。起動直後は空。Viewport は Application 直下に Workspace が一つあるときに、既存レンダラーでシーンを描画する。左右のドック位置、分割幅、タブ表示を変更できる。
+- Linux は Avalonia の X11 バックエンドを使い、互換性のある EGL/OpenGL コンテキストで合成用テクスチャを共有する。利用できない場合と Windows では、オフスクリーン描画を CPU に読み戻して表示する。`--cpu-viewport` で CPU 転送を指定できる。ビューポートは読み込んだ状態をプレビューし、物理シミュレーションは進めない。
 
 ## 現在のデモシーン
 

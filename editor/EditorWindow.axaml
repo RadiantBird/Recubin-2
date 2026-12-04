@@ -1,0 +1,123 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:editor="using:Recubin.Editor"
+        x:Class="Recubin.Editor.EditorWindow"
+        Title="Recubin 2 Editor" Width="1160" Height="730" MinWidth="730" MinHeight="420"
+        Background="{DynamicResource Gray}" Foreground="{DynamicResource White}" FontSize="13">
+  <Window.Resources>
+    <SolidColorBrush x:Key="Gray">#292F38</SolidColorBrush>
+    <SolidColorBrush x:Key="Navy">#35465D</SolidColorBrush>
+    <SolidColorBrush x:Key="Blue">#5B97EB</SolidColorBrush>
+    <SolidColorBrush x:Key="Cyan">#67D9E8</SolidColorBrush>
+    <SolidColorBrush x:Key="White">#EEF3F9</SolidColorBrush>
+    <SolidColorBrush x:Key="SystemControlHighlightListAccentLowBrush">#35465D</SolidColorBrush>
+    <SolidColorBrush x:Key="SystemControlHighlightListAccentMediumBrush">#35465D</SolidColorBrush>
+    <SolidColorBrush x:Key="SystemControlHighlightListAccentHighBrush">#35465D</SolidColorBrush>
+    <Color x:Key="SystemAccentColor">#5B97EB</Color>
+  </Window.Resources>
+  <Window.Styles>
+    <Style Selector="Button">
+      <Setter Property="Background" Value="{DynamicResource Navy}" />
+      <Setter Property="Foreground" Value="{DynamicResource White}" />
+      <Setter Property="Padding" Value="10,4" />
+      <Setter Property="MinHeight" Value="28" />
+      <Setter Property="CornerRadius" Value="5" />
+      <Setter Property="BorderThickness" Value="1" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Navy}" />
+    </Style>
+    <Style Selector="Button:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource Navy}" />
+      <Setter Property="Foreground" Value="{DynamicResource White}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Blue}" />
+    </Style>
+    <Style Selector="Button.active /template/ ContentPresenter#PART_ContentPresenter, Button:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource Cyan}" />
+      <Setter Property="Foreground" Value="{DynamicResource Gray}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Cyan}" />
+    </Style>
+    <Style Selector="Button:disabled /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource Gray}" />
+      <Setter Property="Foreground" Value="{DynamicResource White}" />
+      <Setter Property="BorderBrush" Value="{DynamicResource Navy}" />
+      <Setter Property="Opacity" Value="0.55" />
+    </Style>
+    <Style Selector="TreeViewItem" x:DataType="editor:ExplorerEntry">
+      <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}" />
+      <Setter Property="MinHeight" Value="25" />
+      <Setter Property="Foreground" Value="{DynamicResource White}" />
+    </Style>
+    <Style Selector="TreeViewItem:pointerover /template/ Border#PART_LayoutRoot">
+      <Setter Property="Background" Value="{DynamicResource Navy}" />
+    </Style>
+    <Style Selector="TreeViewItem:selected">
+      <Setter Property="Foreground" Value="{DynamicResource Cyan}" />
+    </Style>
+  </Window.Styles>
+
+  <Grid RowDefinitions="46,Auto,*,26">
+    <Border BorderBrush="{DynamicResource Navy}" BorderThickness="0,0,0,1" Padding="10,0">
+      <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="12">
+        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+          <Button x:Name="OpenButton" Click="OpenClicked" Content="Open…" />
+          <Button x:Name="ReloadButton" Click="ReloadClicked" Content="Reload" IsEnabled="False" />
+          <Button x:Name="FrameButton" Click="FrameClicked" Content="Frame" IsEnabled="False"
+                  ToolTip.Tip="Frame the selected instance or the scene" />
+        </StackPanel>
+        <TextBlock x:Name="DocumentName" Grid.Column="1" Text="No scene" TextTrimming="CharacterEllipsis"
+                   VerticalAlignment="Center" FontWeight="SemiBold" />
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+          <Button x:Name="DockLeftButton" Click="DockLeftClicked" Content="Dock Left" />
+          <Button x:Name="DockRightButton" Click="DockRightClicked" Content="Dock Right" />
+          <Button x:Name="TabsButton" Click="TabsClicked" Content="Tabs" />
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <Border x:Name="TabBar" Grid.Row="1" IsVisible="False" BorderBrush="{DynamicResource Navy}"
+            BorderThickness="0,0,0,1" Padding="8,3">
+      <StackPanel Orientation="Horizontal" Spacing="5">
+        <Button x:Name="ViewportTab" Click="ViewportTabClicked" Content="Viewport" />
+        <Button x:Name="ExplorerTab" Click="ExplorerTabClicked" Content="Explorer" />
+      </StackPanel>
+    </Border>
+
+    <Grid x:Name="Panels" Grid.Row="2" ColumnDefinitions="*,5,280">
+      <Grid x:Name="ViewportPane" RowDefinitions="29,*" ClipToBounds="True">
+        <Border BorderBrush="{DynamicResource Navy}" BorderThickness="0,0,0,1" Padding="10,0">
+          <TextBlock Text="Viewport" VerticalAlignment="Center" FontWeight="SemiBold" />
+        </Border>
+        <editor:SceneViewport x:Name="Viewport" Grid.Row="1" />
+      </Grid>
+
+      <GridSplitter x:Name="Splitter" Grid.Column="1" Background="{DynamicResource Navy}"
+                    ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" />
+
+      <Grid x:Name="ExplorerPane" Grid.Column="2" RowDefinitions="29,*" ClipToBounds="True">
+        <Border BorderBrush="{DynamicResource Navy}" BorderThickness="0,0,0,1" Padding="10,0">
+          <TextBlock Text="Explorer" VerticalAlignment="Center" FontWeight="SemiBold" />
+        </Border>
+        <TreeView x:Name="Explorer" Grid.Row="1" Padding="4" Background="{DynamicResource Gray}"
+                  SelectionChanged="ExplorerSelectionChanged">
+          <TreeView.ItemTemplate>
+            <TreeDataTemplate x:DataType="editor:ExplorerEntry" ItemsSource="{Binding Children}">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <TextBlock Text="{Binding Name}" />
+                <TextBlock Text="{Binding ClassLabel}" Foreground="{DynamicResource Blue}" FontSize="11"
+                           VerticalAlignment="Center" />
+              </StackPanel>
+            </TreeDataTemplate>
+          </TreeView.ItemTemplate>
+        </TreeView>
+      </Grid>
+    </Grid>
+
+    <Border Grid.Row="3" BorderBrush="{DynamicResource Navy}" BorderThickness="0,1,0,0" Padding="10,0">
+      <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+        <TextBlock x:Name="Status" Text="Open a .rcbn scene to begin." TextTrimming="CharacterEllipsis"
+                   VerticalAlignment="Center" />
+        <TextBlock x:Name="ViewportStatus" Grid.Column="1" Foreground="{DynamicResource Blue}"
+                   VerticalAlignment="Center" />
+      </Grid>
+    </Border>
+  </Grid>
+</Window>

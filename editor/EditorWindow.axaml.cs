@@ -1,0 +1,224 @@
+using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Numerics;
+using Avalonia.Controls;
+using Avalonia.Interactivity;
+using Avalonia.Markup.Xaml;
+using Avalonia.Platform.Storage;
+using Avalonia.Threading;
+
+namespace Recubin.Editor;
+
+internal sealed partial class EditorWindow : Window {
+    private readonly ObservableCollection<ExplorerEntry> roots = new();
+    private Recubin.Application? scene;
+    private Workspace? workspace;
+    private Camera? camera;
+    private string? scenePath;
+    private bool refreshing;
+    private bool dockLeft;
+    private bool tabbed;
+    private bool explorerTabSelected;
+    private double explorerWidth = 280;
+
+    internal EditorWindow(string? initialPath, bool forceCpu) {
+        InitializeComponent();
+        Explorer.ItemsSource = roots;
+        Viewport.ForceCpu = forceCpu;
+        Viewport.StatusChanged += text => ViewportStatus.Text = text;
+        Instance.TreeChanged += TreeChanged;
+        Closed += (_, _) => {
+            Instance.TreeChanged -= TreeChanged;
+            Viewport.Dispose();
+        };
+        ApplyLayout(updateColumns: true);
+        Opened += (_, _) => {
+            if (initialPath != null) LoadScene(initialPath);
+        };
+    }
+
+    private async void OpenClicked(object? sender, RoutedEventArgs e) {
+        OpenButton.IsEnabled = false;
+        try {
+            var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions {
+                Title = "Open Recubin Scene",
+                AllowMultiple = false,
+                FileTypeFilter = [new FilePickerFileType("Recubin Scene") { Patterns = ["*.rcbn"] }]
+            });
+            if (files.Count == 0) return;
+            if (files[0].TryGetLocalPath() is { } path) LoadScene(path);
+            else SetStatus("Select a .rcbn file on the local filesystem.");
+        }
+        catch (Exception ex) {
+            SetStatus(ex.Message);
+        }
+        finally {
+            OpenButton.IsEnabled = true;
+        }
+    }
+
+    private void ReloadClicked(object? sender, RoutedEventArgs e) {
+        if (scenePath != null) LoadScene(scenePath);
+    }
+
+    private void LoadScene(string path) {
+        try {
+            var loaded = new FileManager().Load(path);
+            var workspaces = loaded.Children.Values.OfType<Workspace>().ToArray();
+            workspace = workspaces.Length == 1 ? workspaces[0] : null;
+            var sceneCamera = loaded.Children.Values.OfType<User>().FirstOrDefault()?.Camera
+                ?? loaded.Children.Values.OfType<Camera>().FirstOrDefault();
+            camera = new Camera { Mode = CameraMode.Free };
+            if (sceneCamera != null) camera.CFrame = sceneCamera.WorldCFrame;
+
+            scene = loaded;
+            scenePath = path;
+            roots.Clear();
+            roots.Add(new ExplorerEntry(loaded));
+            DocumentName.Text = Path.GetFileName(path);
+            ReloadButton.IsEnabled = true;
+            FrameButton.IsEnabled = workspace != null;
+            Viewport.SetScene(workspace, camera);
+            if (workspace != null) {
+                if (sceneCamera == null) FrameInstance(workspace);
+                SetStatus("Scene loaded.");
+            } else {
+                SetStatus("Viewport requires exactly one Workspace under Application.");
+            }
+        }
+        catch (Exception ex) {
+            SetStatus(ex.Message);
+        }
+    }
+
+    private void SetStatus(string message) {
+        Status.Text = message;
+        ToolTip.SetTip(Status, message);
+    }
+
+    private void TreeChanged(Instance? oldParent, Instance? newParent) {
+        if (!BelongsToScene(oldParent) && !BelongsToScene(newParent)) return;
+        if (refreshing) return;
+        refreshing = true;
+        Dispatcher.UIThread.Post(() => {
+            refreshing = false;
+            if (roots.Count == 0) return;
+            roots[0].Refresh();
+            Viewport.RequestFrame();
+        });
+    }
+
+    private bool BelongsToScene(Instance? instance) {
+        for (var node = instance; node != null; node = node.Parent) {
+            if (ReferenceEquals(node, scene)) return true;
+        }
+        return false;
+    }
+
+    private void ExplorerSelectionChanged(object? sender, SelectionChangedEventArgs e) {
+        if (Explorer.SelectedItem is ExplorerEntry entry) SetStatus($"{entry.Name}  ·  {entry.ClassName}");
+    }
+
+    private void FrameClicked(object? sender, RoutedEventArgs e) {
+        if (Explorer.SelectedItem is ExplorerEntry entry) FrameInstance(entry.Instance);
+        else if (workspace != null) FrameInstance(workspace);
+    }
+
+    private void FrameInstance(Instance instance) {
+        if (camera == null) return;
+        Vector3 min = new(float.PositiveInfinity), max = new(float.NegativeInfinity);
+        void Measure(Instance node) {
+            if (node is BaseCube cube) {
+                var radius = new Vector3(cube.Size.Length() * 0.5f);
+                min = Vector3.Min(min, cube.WorldPosition - radius);
+                max = Vector3.Max(max, cube.WorldPosition + radius);
+            }
+            foreach (var child in node.Children.Values) Measure(child);
+        }
+        Measure(instance);
+        var center = float.IsFinite(min.X) ? (min + max) * 0.5f : (instance as Spatial)?.WorldPosition ?? Vector3.Zero;
+        float distance = float.IsFinite(min.X) ? Math.Max(4, Vector3.Distance(min, max) * 1.1f) : 5;
+        var offset = Vector3.Normalize(new Vector3(1, 0.65f, 1)) * distance;
+        var view = Matrix4x4.CreateLookAt(center + offset, center, Vector3.UnitY);
+        Matrix4x4.Invert(view, out var world);
+        camera.CFrame = new CFrame(center + offset, Quaternion.CreateFromRotationMatrix(world));
+        Viewport.RequestFrame();
+    }
+
+    private void DockLeftClicked(object? sender, RoutedEventArgs e) => SetLayout(true, false);
+    private void DockRightClicked(object? sender, RoutedEventArgs e) => SetLayout(false, false);
+    private void TabsClicked(object? sender, RoutedEventArgs e) => SetLayout(dockLeft, true);
+    private void ViewportTabClicked(object? sender, RoutedEventArgs e) { explorerTabSelected = false; ApplyLayout(false); }
+    private void ExplorerTabClicked(object? sender, RoutedEventArgs e) { explorerTabSelected = true; ApplyLayout(false); }
+
+    private void SetLayout(bool left, bool tabs) {
+        if (!tabbed) {
+            double width = Panels.ColumnDefinitions[dockLeft ? 0 : 2].ActualWidth;
+            if (width >= 160) explorerWidth = width;
+        }
+        dockLeft = left;
+        tabbed = tabs;
+        explorerTabSelected = false;
+        ApplyLayout(true);
+    }
+
+    private void ApplyLayout(bool updateColumns) {
+        if (updateColumns) {
+            Panels.ColumnDefinitions[0].MinWidth = 0;
+            Panels.ColumnDefinitions[2].MinWidth = 0;
+            Panels.ColumnDefinitions[0].Width = dockLeft && !tabbed ? new GridLength(explorerWidth) : GridLength.Star;
+            Panels.ColumnDefinitions[1].Width = new GridLength(tabbed ? 0 : 5);
+            Panels.ColumnDefinitions[2].Width = tabbed ? new GridLength(0) : dockLeft ? GridLength.Star : new GridLength(explorerWidth);
+            if (!tabbed) {
+                Panels.ColumnDefinitions[dockLeft ? 0 : 2].MinWidth = 170;
+                Panels.ColumnDefinitions[dockLeft ? 2 : 0].MinWidth = 260;
+            }
+        }
+        Grid.SetColumn(ViewportPane, tabbed || !dockLeft ? 0 : 2);
+        Grid.SetColumn(ExplorerPane, tabbed || dockLeft ? 0 : 2);
+        TabBar.IsVisible = tabbed;
+        Splitter.IsVisible = !tabbed;
+        ViewportPane.IsVisible = !tabbed || !explorerTabSelected;
+        ExplorerPane.IsVisible = !tabbed || explorerTabSelected;
+        DockLeftButton.Classes.Set("active", !tabbed && dockLeft);
+        DockRightButton.Classes.Set("active", !tabbed && !dockLeft);
+        TabsButton.Classes.Set("active", tabbed);
+        ViewportTab.Classes.Set("active", !explorerTabSelected);
+        ExplorerTab.Classes.Set("active", explorerTabSelected);
+        Viewport.SetActive(ViewportPane.IsVisible);
+    }
+}
+
+internal sealed class ExplorerEntry : INotifyPropertyChanged {
+    public Instance Instance { get; }
+    public string Name => Instance.Name;
+    public string ClassName => Instance.GetType().Name;
+    public string ClassLabel => Name == ClassName ? "" : ClassName;
+    public bool IsExpanded { get; set; }
+    public ObservableCollection<ExplorerEntry> Children { get; } = new();
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    internal ExplorerEntry(Instance instance) {
+        Instance = instance;
+        IsExpanded = instance is Recubin.Application or Workspace;
+        Refresh();
+    }
+
+    internal void Refresh() {
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Name)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ClassLabel)));
+        var existing = Children.ToDictionary(entry => entry.Instance);
+        int index = 0;
+        foreach (var child in Instance.Children.Values) {
+            if (existing.Remove(child, out var entry)) {
+                entry.Refresh();
+                int oldIndex = Children.IndexOf(entry);
+                if (oldIndex != index) Children.Move(oldIndex, index);
+            } else {
+                Children.Insert(index, new ExplorerEntry(child));
+            }
+            index++;
+        }
+        while (Children.Count > index) Children.RemoveAt(Children.Count - 1);
+    }
+}

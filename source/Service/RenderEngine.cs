@@ -5,8 +5,8 @@ using System.Numerics;
 
 namespace Recubin;
 
-internal unsafe class RenderEngine : Service, IDisposable {
-    private readonly Workspace workspace;
+internal unsafe partial class RenderEngine : Service, IDisposable {
+    private Workspace workspace;
     public Camera Camera { get; set; }
     private readonly List<Cube> cubes = new();
     private bool cacheDirty = true;
@@ -99,19 +99,23 @@ internal unsafe class RenderEngine : Service, IDisposable {
         }
     }
 
-    public void init() {
-        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) {
-            throw new PlatformNotSupportedException("The SDL3/bgfx window integration supports Windows and Linux.");
-        }
+    private void InitializeSdlWindow(SDL.WindowFlags flags) {
         if (!SDL.Init(SDL.InitFlags.Video)) {
             throw new InvalidOperationException($"SDL initialization failed: {SDL.GetError()}");
         }
         sdlInitialized = true;
 
-        window = SDL.CreateWindow("Recubin 2", 1280, 720, SDL.WindowFlags.Resizable);
+        window = SDL.CreateWindow("Recubin 2", 1280, 720, flags);
         if (window == IntPtr.Zero) {
             throw new InvalidOperationException($"Window creation failed: {SDL.GetError()}");
         }
+    }
+
+    public void init() {
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) {
+            throw new PlatformNotSupportedException("The SDL3/bgfx window integration supports Windows and Linux.");
+        }
+        InitializeSdlWindow(SDL.WindowFlags.Resizable);
         if (!SDL.GetWindowSizeInPixels(window, out int width, out int height) || width <= 0 || height <= 0) {
             throw new InvalidOperationException($"Could not get the window size: {SDL.GetError()}");
         }
@@ -121,13 +125,17 @@ internal unsafe class RenderEngine : Service, IDisposable {
 
         var settings = default(Init);
         Graphics.InitCtor(&settings);
-        rendererType = OperatingSystem.IsWindows() ? RendererType.Direct3D12 : RendererType.OpenGL;
-        settings.Type = rendererType;
+        settings.Type = OperatingSystem.IsWindows() ? RendererType.Direct3D12 : RendererType.OpenGL;
         settings.Fallback = 0;
         ConfigureNativeWindow(ref settings);
         settings.SwapChain.Width = (uint)width;
         settings.SwapChain.Height = (uint)height;
         settings.Reset = (uint)ResetFlags.Vsync;
+        InitializeGraphics(settings, 0x303080ff);
+    }
+
+    private void InitializeGraphics(Init settings, uint clearColor) {
+        rendererType = settings.Type;
         if (!Graphics.Init(&settings)) {
             throw new InvalidOperationException($"bgfx {rendererType} initialization failed.");
         }
@@ -135,7 +143,7 @@ internal unsafe class RenderEngine : Service, IDisposable {
         homogeneousDepth = Graphics.GetCaps()->HomogeneousDepth != 0;
         swapChain = settings.SwapChain;
         drawable = true;
-        Graphics.SetViewClear(0, (ushort)(ClearFlags.Color | ClearFlags.Depth), 0x303080ff, 1.0f, 0);
+        Graphics.SetViewClear(0, (ushort)(ClearFlags.Color | ClearFlags.Depth), clearColor, 1.0f, 0);
         string shaderBackend = rendererType == RendererType.Direct3D12 ? "d3d12" : "opengl";
         var vertexShader = LoadShader(shaderBackend, "vs_cube.bin");
         var fragmentShader = LoadShader(shaderBackend, "fs_cube.bin");
@@ -175,17 +183,22 @@ internal unsafe class RenderEngine : Service, IDisposable {
     }
 
     public void draw() {
+        if (!drawable) {
+            SDL.Delay(16);
+            return;
+        }
+        DrawScene((ushort)swapChain.Width, (ushort)swapChain.Height, preserveAlpha: false);
+        Graphics.Frame(0);
+    }
+
+    private void DrawScene(ushort width, ushort height, bool preserveAlpha) {
         if (cacheDirty) {
             cubes.Clear();
             RefreshCubes(workspace);
             cacheDirty = false;
         }
-        if (!drawable) {
-            SDL.Delay(16);
-            return;
-        }
-        Graphics.SetViewRect(0, 0, 0, (ushort)swapChain.Width, (ushort)swapChain.Height, 0.0f, 1.0f);
-        Camera.UpdateMatrices((float)swapChain.Width / swapChain.Height);
+        Graphics.SetViewRect(0, 0, 0, width, height, 0.0f, 1.0f);
+        Camera.UpdateMatrices((float)width / height);
         var view = Camera.View;
         var projection = Camera.Projection;
         if (homogeneousDepth) {
@@ -204,7 +217,8 @@ internal unsafe class RenderEngine : Service, IDisposable {
             Graphics.SetIndexBuffer(mesh.Index, 0, uint.MaxValue);
             var color4 = new Color4(cube.Color.R, cube.Color.G, cube.Color.B, 1.0f - cube.Transparency);
             Graphics.SetUniform(colorUniform, &color4, 1);
-            ulong state = (ulong)(StateFlags.WriteRgb | StateFlags.WriteA | StateFlags.DepthTestLess | StateFlags.CullCw | StateFlags.Msaa);
+            ulong state = (ulong)(StateFlags.WriteRgb | StateFlags.DepthTestLess | StateFlags.CullCw | StateFlags.Msaa);
+            if (!preserveAlpha) state |= (ulong)StateFlags.WriteA;
             if (cube.Transparency == 0) {
                 state |= (ulong)StateFlags.WriteZ;
             } else {
@@ -215,7 +229,6 @@ internal unsafe class RenderEngine : Service, IDisposable {
             Graphics.SetState(state, 0);
             Graphics.Submit(0, program, 0, 255);
         }
-        Graphics.Frame(0);
     }
 
     public void Dispose() {
@@ -226,6 +239,7 @@ internal unsafe class RenderEngine : Service, IDisposable {
     public void shutdown() {
         try {
             if (bgfxInitialized) {
+                ReleaseEditorTarget();
                 foreach (var mesh in meshes.Values) {
                     Graphics.DestroyVertexBuffer(mesh.Vertex);
                     Graphics.DestroyIndexBuffer(mesh.Index);
@@ -241,6 +255,7 @@ internal unsafe class RenderEngine : Service, IDisposable {
                 }
                 bgfxInitialized = false;
                 Graphics.Shutdown();
+                pendingPixels = null;
             }
         } finally {
             try {
