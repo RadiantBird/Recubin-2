@@ -1,4 +1,5 @@
 using SDL3;
+using System.Diagnostics;
 using System.Numerics;
 
 // "Unlock the Dreams"
@@ -8,29 +9,47 @@ using System.Numerics;
 namespace Recubin;
 
 internal static class Program {
-    public static int Main(string[] args) {
+    public static int Main(string[] args) => Run(args, CancellationToken.None);
+
+    internal static int Run(string[] args, CancellationToken cancellationToken) {
         try {
-            var (workspace, camera, user) = args.Length switch {
-                0 => CreateDemo(),
-                1 => LoadScene(args[0]),
+            var scene = args.Length switch {
+                0 => new Application(),
+                1 => new FileManager().Load(args[0]),
                 _ => throw new ArgumentException("Usage: Recubin-2 [scene.rcbn]")
             };
 
-            using var physics = new PhysicsEngine(workspace);
-            using var renderer = new RenderEngine(workspace, camera);
-            renderer.init();
+            cancellationToken.ThrowIfCancellationRequested();
+            using var heartbeat = new Heartbeat();
+            heartbeat.Pulse();
+            scene.Scheduler.Begin();
+            try {
+                var (workspace, camera, user) = args.Length == 0
+                    ? CreateDemo() : StartScene(scene, args[0], cancellationToken, heartbeat);
+                cancellationToken.ThrowIfCancellationRequested();
+                using var physics = new PhysicsEngine(workspace);
+                using var renderer = new RenderEngine(workspace, camera);
+                renderer.init();
 
-            ulong previousPhysicsTicks = SDL.GetTicks();
-            while (renderer.pollEvents()) {
-                ulong physicsTicks = SDL.GetTicks();
-                user.UpdateCharacter(physics);
-                physics.Update(MathF.Min((physicsTicks - previousPhysicsTicks) / 1000f, 0.1f));
-                previousPhysicsTicks = physicsTicks;
-                user.receiveContol(renderer.Window, physics);
-                if (user.Camera != null) renderer.Camera = user.Camera;
-                renderer.draw();
+                ulong previousPhysicsTicks = SDL.GetTicks();
+                while (!cancellationToken.IsCancellationRequested && renderer.pollEvents()) {
+                    heartbeat.Pulse();
+                    scene.Scheduler.Advance();
+                    ulong physicsTicks = SDL.GetTicks();
+                    user.UpdateCharacter(physics);
+                    physics.Update(MathF.Min((physicsTicks - previousPhysicsTicks) / 1000f, 0.1f));
+                    previousPhysicsTicks = physicsTicks;
+                    user.receiveContol(renderer.Window, physics);
+                    if (user.Camera != null) renderer.Camera = user.Camera;
+                    renderer.draw();
+                }
+                return 0;
             }
-
+            finally {
+                StopSources(scene.Scheduler, heartbeat);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {
             return 0;
         }
         catch (Exception ex) {
@@ -39,18 +58,52 @@ internal static class Program {
         }
     }
 
-    private static (Workspace, Camera, User) LoadScene(string path) {
-        var scene = new FileManager().Load(path);
+    private static void StopSources(SourceScheduler scheduler, Heartbeat heartbeat) {
+        scheduler.Stop();
+        long shutdown = Stopwatch.GetTimestamp();
+        while (scheduler.HasExecutions && Stopwatch.GetElapsedTime(shutdown).TotalSeconds < 1) {
+            heartbeat.Pulse();
+            scheduler.Advance();
+            if (scheduler.HasExecutions) Thread.Sleep(10);
+        }
+        if (scheduler.HasExecutions) Console.Error.WriteLine("Source tasks still active at engine shutdown.");
+    }
+
+    private static (Workspace, Camera, User) StartScene(Application scene, string path,
+        CancellationToken cancellationToken, Heartbeat heartbeat) {
         var workspaces = scene.Children.Values.OfType<Workspace>().ToArray();
         if (workspaces.Length != 1) {
             throw new InvalidDataException($"'{path}': Application must have exactly one Workspace for playback.");
         }
+
+        RunSources(scene, workspaces[0], cancellationToken, heartbeat);
 
         var user = scene.Children.Values.OfType<User>().FirstOrDefault();
         var camera = user?.Camera ?? scene.Children.Values.OfType<Camera>().FirstOrDefault() ?? new Camera();
         user ??= new User(camera);
         user.Camera = camera;
         return (workspaces[0], camera, user);
+    }
+
+    internal static void RunSources(Application scene, Workspace workspace,
+        CancellationToken cancellationToken, Heartbeat? heartbeat = null) {
+        // Take a snapshot because a script can change the tree while it runs.
+        foreach (var source in FindSources(scene).ToArray()) {
+            cancellationToken.ThrowIfCancellationRequested();
+            Instance root = source;
+            while (root.Parent is { } parent) root = parent;
+            if (root == scene) {
+                heartbeat?.Pulse();
+                source.Start(scene, workspace, cancellationToken);
+            }
+        }
+    }
+
+    private static IEnumerable<Source> FindSources(Instance instance) {
+        if (instance is Source source) yield return source;
+        foreach (var child in instance.Children.Values) {
+            foreach (var nested in FindSources(child)) yield return nested;
+        }
     }
 
     private static (Workspace, Camera, User) CreateDemo() {

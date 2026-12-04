@@ -2,7 +2,7 @@ using System.Numerics;
 
 namespace Recubin;
 
-internal class BaseCube : Spatial {
+public class BaseCube : Spatial {
     public Color3 Color { get; set; } = new(1f, 1f, 1f);
     private float transparency;
     public float Transparency {

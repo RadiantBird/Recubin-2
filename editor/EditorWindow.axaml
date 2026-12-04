@@ -86,6 +86,7 @@
           <Button x:Name="SaveButton" Click="SaveClicked" Content="Save" IsEnabled="False" />
           <Button x:Name="SaveAsButton" Click="SaveAsClicked" Content="Save As…" IsEnabled="False" />
           <Button x:Name="ReloadButton" Click="ReloadClicked" Content="Reload" IsEnabled="False" />
+          <Button x:Name="PlayButton" Click="PlayClicked" Content="Play" IsEnabled="False" />
           <Button x:Name="FrameButton" Click="FrameClicked" Content="Frame" IsEnabled="False"
                   ToolTip.Tip="Frame the selected instance or the scene" />
         </StackPanel>

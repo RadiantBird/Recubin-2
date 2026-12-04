@@ -9,7 +9,7 @@
 - C# / .NET 11、namespace は `Recubin`。
 - `source/Core`: エントリーポイント、座標・色などの基本型。`source/Instances`: Instance 階層。`source/Service`: 描画、物理、User などのサービス。
 - `Main()` がメインループを所有する。入力、物理、描画のサービスに独立したメインループを設けない。
-- エンジンの NuGet 直接依存バージョンは `Recubin-2.csproj` に固定する。SDL3、bgfx、BepuPhysics2、ImGui.NET、miniaudio、StbImageSharp、Luau のバインディング、YamlDotNetを参照する。参照の存在は、すべての機能の実装完了を意味しない。
+- エンジンの NuGet 直接依存バージョンは `Recubin-2.csproj` に固定する。SDL3、bgfx、BepuPhysics2、ImGui.NET、miniaudio、StbImageSharp、Luau のバインディング、YamlDotNet、Roslyn を参照する。参照の存在は、すべての機能の実装完了を意味しない。
 - エンジンのウィンドウは SDL3 を使う。Windows は Direct3D 12、Linux x64 は X11 または Wayland 上の OpenGL を使う。Linux のビルドでは GLSL シェーダーを生成し、Wine を必要としない。
 - エディターの土台はソリューション内の独立した `editor/Recubin.Editor.csproj`。エンジンと同じ .NET 11 を使い、Windows と Linux 向けの Avalonia.Desktop をバージョン固定で参照する。
 
@@ -61,7 +61,7 @@
 
 - `dotnet run -- scene.rcbn` でシーンを起動する。引数なしではデモを起動する。起動するシーンには `Application` 直下に一つの `Workspace` が必要。操作には直下の最初の `User` を使い、カメラはその `Camera` 参照、直下の最初の `Camera`、既定カメラの順に選ぶ。
 - UTF-8 の単一 YAML 文書に `recubin.type: scene`、`recubin.version: 2`、`Application` を指定する。 `Children` の各項目は `ClassName` と任意の `Name`、`Properties`、`Children` を持つ。名前を省略するとクラス名を使う。ルートの `Properties` は空または省略とする。
-- 読み込み対象は Instance、Workspace、Folder、Spatial、Model、BaseCube、Cube、MeshCube、Illusion、Humanoid、Camera、User。読み込める値は Workspace の Gravity、Spatial の Position と Rotation、BaseCube の Size・Color・Transparency・Anchored・CanCollide・CanTouch、Cube の Shape、Camera の Mode・MoveSpeed・RotationSpeed・LocalRotationOption、User の UpVector。省略時はクラスの既定値を使う。
+- 読み込み対象は Instance、Workspace、Folder、Resource、Source、Spatial、Model、BaseCube、Cube、MeshCube、Illusion、Humanoid、Camera、User。読み込める値は Workspace の Gravity、Spatial の Position と Rotation、BaseCube の Size・Color・Transparency・Anchored・CanCollide・CanTouch、Cube の Shape、Camera の Mode・MoveSpeed・RotationSpeed・LocalRotationOption、User の UpVector。省略時はクラスの既定値を使う。
 - 位置・重力・サイズ・上方向は `[x, y, z]`、色は `[r, g, b]`、回転はクォータニオン `[x, y, z, w]`、LocalRotationOption は真偽値の `[x, y, z]` で指定する。位置と回転はローカル変換として合成する。Model の中心は既存の規則で更新され、子のワールド変換は保たれる。
 - Model の PrimaryCube と User の Camera・Character は、`/Workspace/Character/Root` のように Application 直下から名前をたどる。名前中の `~` と `/` はそれぞれ `~0` と `~1` で表す。参照は全インスタンスの構築後に解決し、省略または `null` で未設定にできる。旧バージョン、同じ親の下の同名、未対応クラス・プロパティ、無効な参照などは読み込みエラーとする。
 - 内部サービスの FileManager が読み込みと Windows のファイル選択を担当する。選択をキャンセルした場合は空文字列を返す。保存は同じ `.rcbn` v2 形式でファイルに書き出す。
@@ -83,11 +83,28 @@ Application:
             Anchored: true
 ```
 
+## C# Source
+
+- `Source` は `Resource` を継承する。`Resource.FilePath` は外部ファイルを参照し、C# API では絶対パスまたは空文字列を受け付ける。`.rcbn` と Properties ではシーンファイルのフォルダーを基準にした相対パスか、実行する OS の絶対パスを指定できる。相対パスの区切りには `/` を使える。Save As は同じ参照先への相対パスを保存先から計算し、相対化できない場合は絶対パスを書き出す。
+- エンジンはシーンの読み込みと Workspace の検証後、物理・描画の初期化前に Source をツリー順で一度ずつ実行する。起動時のツリーを対象とし、実行順が来るまでにシーンから外れた Source はスキップする。エディターで開く操作はシーンの復元と編集を行う。
+- 各 Source は参照先の単一 `.cs` を Roslyn でメモリ上にコンパイルする。.NET 標準ライブラリと Recubin の公開 API を利用できる。グローバル名前空間の `Source` に `public static void Run(Workspace workspace, CancellationToken cancellationToken)` を定義し、`new Cube { Parent = workspace }` のように既存 API を使う。
+- `Run` はゲームスレッドで同期的に呼ばれる。Source は `var app = (Application)workspace.Parent!;` で既存の Application を取得し、`app.StartTask(Func<Task>)` で非同期処理を開始・登録できる。並行処理をまとめる場合は登録した Task 内で `Task.WhenAll` などを await する。登録済みの Task が通常の await で捕捉した継続は、入力・物理・描画の前の再開フェーズでゲームスレッドに戻る。
+- `app.Sleep()` と `app.Sleep(0)` は次のフレームまで待機する。正の値は単調時計でその秒数が経過した後の再開フェーズまで待機する。負の値、NaN、無限大はエラーとする。`app.IsRunning()` はエンジンが再生中かを返す。
+- Source 停止時は Run に渡したトークンをキャンセルし、保留中の Sleep もキャンセルする。登録した Task とキャンセル処理が終了すると、ロードコンテキストのアンロードを要求する。再生終了時には最大 1 秒間、協調的な後処理を進める。終了時に処理が残る場合は診断を出す。生成済みの Instance は通常のツリー規則に従う。
+- 直接 CPU を占有する処理はゲームスレッドを停止させる。標準 C# の `Task.Run` や `ConfigureAwait(false)` を明示的に利用するコードでは、ゲームスレッドに戻るまでツリー操作を避ける。未登録で待機もされていない Task は Source のライフサイクル管理の対象外とする。
+- ファイルの読み込み、コンパイル、エントリーポイント、実行のエラーは、Source 名とファイルパスを含めて標準エラーに出力する。コンパイルエラーにはソース上の位置と診断 ID が含まれる。エンジンは後続の Source と描画を続ける。Source は信頼できる C# ファイルを実行する機能である。
+- `dotnet run -- examples/source/SpawnCube.rcbn` でサンプルを再生できる。エディターから確認する場合は同じシーンを開いて Play を押す。再生ウィンドウに青い Cube が表示される。
+
+## Watchman
+
+- エンジンは Source を開始する前に独立した .NET 実行ファイル Watchman を起動する。ゲームスレッドは再生の進行に合わせ、標準入力パイプへ250 ms 以上の間隔で Heartbeat を送る。Watchman は 7 秒途絶えると対象のエンジンプロセスを強制終了し、診断を標準エラーへ出す。正常終了や監視先の消滅では Watchman も終了する。エディターとエンジンは別プロセスで動く。
+- `dotnet run --project tests/SourceChecks/Recubin.SourceChecks.csproj -- --watchman` で正常 Heartbeat と停止検出を、同じコマンドの `-- --watchman` を省いた実行で Source とスケジューラーを確認できる。
+
 ## エディター
 
 - 起動時は SDL3 で `intro.png` をプライマリ画面の中央に表示する。Avalonia のエディターウィンドウが開くと自動で閉じる。
 
-- `dotnet run --project editor/Recubin.Editor.csproj -- scene.rcbn` でエディターを起動する。パスを省略して Toolbar の Open からシーンを開くこともできる。Reload はファイルから読み直す。Frame は選択した Instance またはシーンを表示範囲に収める。
+- `dotnet run --project editor/Recubin.Editor.csproj -- scene.rcbn` でエディターを起動する。パスを省略して Toolbar の Open からシーンを開くこともできる。Reload はファイルから読み直す。Frame は選択した Instance またはシーンを表示範囲に収める。Play は保存済みのシーンを別プロセスで再生する。未保存の変更は Save してから再生する。Stop または再生ウィンドウを閉じると再生が終了し、エンジンの診断はステータスに表示される。Explorer と Viewport は編集用のシーンを表示する。
 - Explorer は読み込んだ Application とその子を表示する。起動直後は空。Viewport は Application 直下に Workspace が一つあるときに、既存レンダラーでシーンを描画する。左右のドック位置、分割幅、タブ表示を変更できる。
 - Viewport をクリックしてフォーカスすると、User と共通のカメラ操作を使える。Free は WASD で移動、Q/E で下降・上昇、矢印キーで回転する。Character は参照先の Root を中心に矢印キーで周回し、Character または Root がなければ Free と同じ操作になる。Programmable ではキー操作を受け付けない。操作の対象はプレビュー用カメラで、シーンのカメラやキャラクターは書き換えない。
 - Windows のエディターは Direct3D 11 の DXGI 共有テクスチャを優先する。Linux は Avalonia の X11 バックエンドを使い、互換性のある EGL/OpenGL コンテキストで合成用テクスチャを共有する。どちらも共有を利用できない場合は、オフスクリーン描画を CPU に読み戻して表示する。`--cpu-viewport` で CPU 転送を指定できる。ビューポートは読み込んだ状態をプレビューし、物理シミュレーションは進めない。
@@ -110,4 +127,4 @@ Application:
 - 親子関係・同名拒否・破棄、CFrame の合成順序・逆変換、Folder を挟む座標変換、Model 中心変更時の子のワールド位置を確認する。
 - 物理では自由落下の単位、Anchored、階層下のワールド同期、円形・楕円円柱の接触を確認する。楕円凸包は多角形近似であり、すべての寸法・衝突条件の安定性は未保証。
 - 描画では複数 Cube のメッシュ共有、親変更後の描画キャッシュ、リサイズ、リソース解放を確認する。
-- 操作ではカメラ各モード、任意の `UpVector`、WASD・矢印・Space、ウィンドウのフォーカス喪失を確認する。自動テストとして恒久的に保存されたものは現在ない。
+- 操作ではカメラ各モード、任意の `UpVector`、WASD・矢印・Space、ウィンドウのフォーカス喪失を確認する。Source のパス解決、Save As、動的実行、診断、停止と再実行は `dotnet run --project tests/SourceChecks/Recubin.SourceChecks.csproj` で確認する。

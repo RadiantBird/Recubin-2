@@ -23,7 +23,7 @@ internal sealed class PropertyInspector : ScrollViewer {
         Content = rows;
     }
 
-    internal void ShowInstance(Application? root, Instance? instance) {
+    internal void ShowInstance(Application? root, Instance? instance, string? scenePath) {
         refresh.Clear();
         rows.Children.Clear();
         if (root == null || instance == null) {
@@ -44,6 +44,11 @@ internal sealed class PropertyInspector : ScrollViewer {
         }
 
         foreach (var (name, definition) in PropertyRegistry.For(instance)) {
+            if (definition is PropertyRegistry.ResourcePathProperty && instance is Resource resource && scenePath != null) {
+                AddText(name, () => FileManager.ResourcePathForScene(scenePath, resource),
+                    text => FileManager.EditResourcePath(scenePath, resource, text), instance);
+                continue;
+            }
             if (definition is PropertyRegistry.ReferenceProperty reference) {
                 AddText(name, () => reference.Target(instance) is { } target ? FileManager.ReferencePath(root, target) : "",
                     text => FileManager.EditProperty(root, instance, name, reference,

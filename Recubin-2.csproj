@@ -21,9 +21,12 @@
     <PackageReference Include="StbImageSharp" Version="[2.30.16]" />
     <PackageReference Include="Darp.Luau.Native" Version="[0.11.0]" />
     <PackageReference Include="YamlDotNet" Version="[18.1.0]" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="[5.0.0]" />
   </ItemGroup>
   <ItemGroup>
-    <Compile Remove="editor/**/*.cs" />
+    <Compile Remove="editor/**/*.cs;examples/**/*.cs;tests/**/*.cs;watchman/**/*.cs" />
+    <ProjectReference Include="watchman/Watchman.csproj" />
+    <InternalsVisibleTo Include="Recubin.SourceChecks" />
     <InternalsVisibleTo Include="Recubin.Editor" />
   </ItemGroup>
   <ItemGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">

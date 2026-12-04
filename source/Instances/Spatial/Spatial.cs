@@ -2,7 +2,7 @@ using System.Numerics;
 
 namespace Recubin;
 
-internal class Spatial : Instance {
+public class Spatial : Instance {
     private CFrame cframe;
     public CFrame CFrame {
         get => cframe;

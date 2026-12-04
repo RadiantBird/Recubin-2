@@ -13,7 +13,8 @@ internal sealed class FileManager : InterService {
         }
 
         try {
-            using var reader = File.OpenText(path);
+            string sceneFile = Path.GetFullPath(path);
+            using var reader = File.OpenText(sceneFile);
             var yaml = new YamlStream();
             yaml.Load(reader);
             if (yaml.Documents.Count != 1) {
@@ -35,7 +36,7 @@ internal sealed class FileManager : InterService {
             var application = new Application { Name = "Application" };
             var pending = new PendingProperties();
             var ancestors = new HashSet<YamlNode>(ReferenceEqualityComparer.Instance);
-            ReadInstance(root, application, CFrame.Identity, pending, ancestors);
+            ReadInstance(root, application, CFrame.Identity, pending, ancestors, Path.GetDirectoryName(sceneFile)!);
 
             foreach (var (instance, property, value) in pending.Values) {
                 property.Apply(instance, value);
@@ -63,12 +64,13 @@ internal sealed class FileManager : InterService {
         if (!string.Equals(Path.GetExtension(path), ".rcbn", StringComparison.OrdinalIgnoreCase)) {
             throw new InvalidDataException($"'{path}': expected a .rcbn scene file.");
         }
+        string destination = Path.GetFullPath(path);
+        string sceneDirectory = Path.GetDirectoryName(destination)!;
         var document = new YamlMappingNode {
             { "recubin", new YamlMappingNode { { "type", "scene" }, { "version", "2" } } },
-            { "Application", WriteInstance(application, application) }
+            { "Application", WriteInstance(application, application, sceneDirectory) }
         };
-        string destination = Path.GetFullPath(path);
-        string temporary = Path.Combine(Path.GetDirectoryName(destination)!, $".{Guid.NewGuid():N}.tmp");
+        string temporary = Path.Combine(sceneDirectory, $".{Guid.NewGuid():N}.tmp");
         try {
             using (var file = new FileStream(temporary, FileMode.CreateNew))
             using (var writer = new StreamWriter(file)) {
@@ -81,7 +83,7 @@ internal sealed class FileManager : InterService {
         }
     }
 
-    private static YamlMappingNode WriteInstance(Application root, Instance owner) {
+    private static YamlMappingNode WriteInstance(Application root, Instance owner, string sceneDirectory) {
         var node = new YamlMappingNode();
         if (owner != root) {
             node.Add("ClassName", owner.GetType().Name);
@@ -91,15 +93,39 @@ internal sealed class FileManager : InterService {
         foreach (var (name, definition) in PropertyRegistry.For(owner)) {
             if (definition is PropertyRegistry.ReferenceProperty reference) {
                 if (reference.Target(owner) is { } target) values.Add(name, ReferencePath(root, target));
+            } else if (definition is PropertyRegistry.ResourcePathProperty) {
+                string filePath = ((Resource)owner).FilePath;
+                if (filePath.Length != 0) {
+                    values.Add(name, new YamlScalarNode(RelativeFilePath(sceneDirectory, filePath)) { Style = ScalarStyle.DoubleQuoted });
+                }
             } else {
                 values.Add(name, definition.Write(owner));
             }
         }
         if (values.Children.Count > 0) node.Add("Properties", values);
         if (owner.Children.Count > 0) {
-            node.Add("Children", new YamlSequenceNode(owner.Children.Values.Select(child => WriteInstance(root, child))));
+            node.Add("Children", new YamlSequenceNode(owner.Children.Values.Select(child => WriteInstance(root, child, sceneDirectory))));
         }
         return node;
+    }
+
+    internal static string ResourcePathForScene(string scenePath, Resource resource) =>
+        resource.FilePath.Length == 0 ? "" : RelativeFilePath(Path.GetDirectoryName(Path.GetFullPath(scenePath))!, resource.FilePath);
+
+    internal static void EditResourcePath(string scenePath, Resource resource, string filePath) =>
+        resource.FilePath = ResolveFilePath(Path.GetDirectoryName(Path.GetFullPath(scenePath))!, filePath);
+
+    private static string RelativeFilePath(string sceneDirectory, string filePath) {
+        string relative = Path.GetRelativePath(sceneDirectory, filePath);
+        return Path.IsPathFullyQualified(relative) ? relative : relative.Replace(Path.DirectorySeparatorChar, '/');
+    }
+
+    private static string ResolveFilePath(string sceneDirectory, string filePath) {
+        if (filePath.Length == 0) return "";
+        if (Path.IsPathRooted(filePath) && !Path.IsPathFullyQualified(filePath)) {
+            throw new ArgumentException("FilePath must be relative to the scene or fully qualified.", nameof(filePath));
+        }
+        return Path.GetFullPath(filePath, sceneDirectory);
     }
 
     internal static string ReferencePath(Application root, Instance target) {
@@ -177,7 +203,7 @@ internal sealed class FileManager : InterService {
     private static void ReadInstance(
         YamlMappingNode node, Instance instance, CFrame parentWorld,
         PendingProperties pending,
-        HashSet<YamlNode> ancestors) {
+        HashSet<YamlNode> ancestors, string sceneDirectory) {
         if (!ancestors.Add(node)) {
             throw Error(node, "Children contains a recursive YAML alias.");
         }
@@ -187,6 +213,14 @@ internal sealed class FileManager : InterService {
             foreach (var (key, value) in ReadMapping(propertyNode, "Properties").Children) {
                 string name = ReadText(key, "Property name");
                 switch (PropertyRegistry.Find(instance.GetType(), name)) {
+                    case PropertyRegistry.ResourcePathProperty:
+                        try {
+                            ((Resource)instance).FilePath = ResolveFilePath(sceneDirectory, IsNull(value) ? "" : ReadText(value, name));
+                        }
+                        catch (ArgumentException ex) {
+                            throw Error(value, $"Invalid FilePath: {ex.Message}");
+                        }
+                        break;
                     case PropertyRegistry.ValueProperty property:
                         pending.Values.Add((instance, property, value));
                         break;
@@ -224,7 +258,7 @@ internal sealed class FileManager : InterService {
                 if (instance.Children.ContainsKey(child.Name)) {
                     throw Error(nameNode ?? item, $"Duplicate child name '{child.Name}' under '{instance.Name}'.");
                 }
-                ReadInstance(childNode, child, world, pending, ancestors);
+                ReadInstance(childNode, child, world, pending, ancestors, sceneDirectory);
                 child.Parent = instance;
             }
         }
@@ -235,6 +269,8 @@ internal sealed class FileManager : InterService {
         nameof(Instance) => new Instance(),
         nameof(Workspace) => new Workspace(),
         nameof(Folder) => new Folder(),
+        nameof(Resource) => new Resource(),
+        nameof(Source) => new Source(),
         nameof(Spatial) => new Spatial(),
         nameof(Model) => new Model(),
         nameof(BaseCube) => new BaseCube(),

@@ -2,5 +2,9 @@
   <Folder Name="/editor/">
     <Project Path="editor/Recubin.Editor.csproj" />
   </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/SourceChecks/Recubin.SourceChecks.csproj" />
+  </Folder>
   <Project Path="Recubin-2.csproj" />
+  <Project Path="watchman/Watchman.csproj" />
 </Solution>

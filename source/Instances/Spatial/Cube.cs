@@ -2,7 +2,7 @@ using System.Numerics;
 
 namespace Recubin;
 
-internal class Cube : BaseCube {
+public class Cube : BaseCube {
     public enum CubeType {
         Block,
         Ball,

@@ -1,6 +1,6 @@
 namespace Recubin;
 
-internal class Instance {
+public class Instance {
     internal static event Action<Instance?, Instance?>? TreeChanged;
     private Instance? parent;
     private string name = "Instance";

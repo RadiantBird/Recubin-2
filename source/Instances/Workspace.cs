@@ -2,6 +2,6 @@ using System.Numerics;
 
 namespace Recubin;
 
-internal class Workspace : Instance {
+public class Workspace : Instance {
     public Vector3 Gravity = new(0, -196.2f, 0);
 }

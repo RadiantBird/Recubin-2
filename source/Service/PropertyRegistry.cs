@@ -7,6 +7,8 @@ namespace Recubin;
 internal static class PropertyRegistry {
     internal abstract record Property(Func<Instance, YamlNode> Write);
     internal sealed record ValueProperty(Action<Instance, YamlNode> Apply, Func<Instance, YamlNode> ReadValue) : Property(ReadValue);
+    internal sealed record ResourcePathProperty()
+        : Property(owner => new YamlScalarNode(((Resource)owner).FilePath) { Style = YamlDotNet.Core.ScalarStyle.DoubleQuoted });
     internal sealed record TransformProperty(Func<CFrame, YamlNode, CFrame> Read, Func<Instance, YamlNode> ReadValue) : Property(ReadValue);
     internal sealed record ReferenceProperty(Action<Instance, Instance?, string, YamlNode> Apply, Func<Instance, Instance?> Target)
         : Property(_ => throw new InvalidOperationException("References require a scene root."));
@@ -14,6 +16,7 @@ internal static class PropertyRegistry {
     private static readonly Dictionary<(Type, string), Property> properties = new();
 
     static PropertyRegistry() {
+        properties.Add((typeof(Resource), nameof(Resource.FilePath)), new ResourcePathProperty());
         RegisterValue<Workspace>(nameof(Workspace.Gravity), (workspace, value, name) =>
             workspace.Gravity = ReadVector(value, name), workspace => Vector(workspace.Gravity));
 

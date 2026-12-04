@@ -1,0 +1,14 @@
+recubin:
+  type: scene
+  version: 2
+Application:
+  Children:
+    - ClassName: Workspace
+      Children:
+        - ClassName: Source
+          Name: SpawnCube
+          Properties:
+            FilePath: SpawnCube.cs
+    - ClassName: Camera
+      Properties:
+        Position: [2.5, 3, 4]

@@ -1,6 +1,8 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Numerics;
+using System.Text;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Markup.Xaml;
@@ -15,6 +17,7 @@ internal sealed partial class EditorWindow : Window {
     private Workspace? workspace;
     private User? previewUser;
     private string? scenePath;
+    private Process? playback;
     private bool dirty;
     private bool discardConfirmed;
     private bool confirmingDiscard;
@@ -65,6 +68,7 @@ internal sealed partial class EditorWindow : Window {
         ApplyGizmoSettings();
         Closed += (_, _) => {
             Instance.TreeChanged -= TreeChanged;
+            StopPlayback();
             Viewport.Dispose();
         };
         ApplyLayout(updateColumns: true);
@@ -99,6 +103,68 @@ internal sealed partial class EditorWindow : Window {
         if (scenePath != null && await ConfirmDiscardAsync()) LoadScene(scenePath);
     }
 
+    private async void PlayClicked(object? sender, RoutedEventArgs e) {
+        if (playback != null) {
+            PlayButton.IsEnabled = false;
+            StopPlayback();
+            return;
+        }
+
+        if (scenePath == null) return;
+        if (dirty) {
+            SetStatus("Save the scene before playing.");
+            return;
+        }
+
+        try {
+            var settings = Program.CreateChildStartInfo(Program.PlaybackChildArgument);
+            settings.ArgumentList.Add(scenePath);
+            settings.RedirectStandardError = true;
+            using var child = Process.Start(settings) ?? throw new InvalidOperationException("Could not start the engine.");
+            playback = child;
+            PlayButton.Content = "Stop";
+            SetStatus($"Playing {Path.GetFileName(scenePath)}.");
+
+            const int diagnosticLimit = 16_000;
+            var diagnostics = new StringBuilder();
+            string? watchmanDiagnostic = null;
+            while (await child.StandardError.ReadLineAsync() is { } line) {
+                if (line.StartsWith("Watchman:", StringComparison.Ordinal)) watchmanDiagnostic = line;
+                int remaining = diagnosticLimit - diagnostics.Length;
+                if (remaining <= 0) continue;
+                diagnostics.AppendLine(line[..Math.Min(line.Length, remaining)]);
+                if (IsVisible) SetStatus($"Engine output: {diagnostics}");
+            }
+            await child.WaitForExitAsync();
+            if (IsVisible) {
+                string result = child.ExitCode == 0 ? "Playback ended." : $"Engine exited with code {child.ExitCode}.";
+                if (watchmanDiagnostic != null) {
+                    SetStatus($"{result} {watchmanDiagnostic}");
+                    ToolTip.SetTip(Status, $"{result}{Environment.NewLine}{diagnostics}");
+                } else {
+                    SetStatus(diagnostics.Length == 0 ? result : $"{result} {diagnostics}");
+                }
+            }
+        }
+        catch (Exception ex) {
+            if (IsVisible) SetStatus($"Playback failed: {ex.Message}");
+        }
+        finally {
+            playback = null;
+            PlayButton.Content = "Play";
+            PlayButton.IsEnabled = scenePath != null;
+        }
+    }
+
+    private void StopPlayback() {
+        try {
+            playback?.StandardInput.Close();
+        }
+        catch (IOException) {
+            // The engine may already have exited.
+        }
+    }
+
     private void SaveClicked(object? sender, RoutedEventArgs e) {
         if (scenePath != null) SaveScene(scenePath);
     }
@@ -126,7 +192,10 @@ internal sealed partial class EditorWindow : Window {
         if (scene == null) return;
         try {
             new FileManager().Save(path, scene);
-            scenePath = path;
+            scenePath = Path.GetFullPath(path);
+            if ((Explorer.SelectedItem as ExplorerEntry)?.Instance is Resource resource) {
+                Properties.ShowInstance(scene, resource, scenePath);
+            }
             SetDirty(false);
             SetStatus($"Saved {Path.GetFileName(path)}.");
         }
@@ -192,12 +261,13 @@ internal sealed partial class EditorWindow : Window {
             };
 
             scene = loaded;
-            scenePath = path;
+            scenePath = Path.GetFullPath(path);
+            if (playback == null) PlayButton.IsEnabled = true;
             roots.Clear();
             roots.Add(new ExplorerEntry(loaded));
             SetDirty(false);
             SaveButton.IsEnabled = SaveAsButton.IsEnabled = true;
-            Properties.ShowInstance(scene, null);
+            Properties.ShowInstance(scene, null, scenePath);
             ReloadButton.IsEnabled = true;
             FrameButton.IsEnabled = workspace != null;
             Viewport.SetScene(workspace, previewUser);
@@ -240,7 +310,7 @@ internal sealed partial class EditorWindow : Window {
     private void ExplorerSelectionChanged(object? sender, SelectionChangedEventArgs e) {
         var entry = Explorer.SelectedItem as ExplorerEntry;
         Viewport.SetGizmoTarget(entry?.Instance as Spatial);
-        Properties.ShowInstance(scene, entry?.Instance);
+        Properties.ShowInstance(scene, entry?.Instance, scenePath);
         if (entry != null) SetStatus($"{entry.Name}  ·  {entry.ClassName}");
     }
 

@@ -1,6 +1,5 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Reflection;
 using SDL3;
 
 namespace Recubin.Editor;
@@ -11,17 +10,9 @@ internal static class StartupSplash {
 
     internal static Process? Start() {
         if ((!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) ||
-            !File.Exists(ImagePath) || Environment.ProcessPath is not { } executable) return null;
+            !File.Exists(ImagePath) || Environment.ProcessPath == null) return null;
 
-        var settings = new ProcessStartInfo(executable) {
-            UseShellExecute = false,
-            RedirectStandardInput = true,
-            CreateNoWindow = true
-        };
-        if (string.Equals(Path.GetFileNameWithoutExtension(executable), "dotnet", StringComparison.OrdinalIgnoreCase)) {
-            settings.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
-        }
-        settings.ArgumentList.Add(ChildArgument);
+        var settings = Program.CreateChildStartInfo(ChildArgument);
         try {
             return Process.Start(settings);
         }
