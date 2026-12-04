@@ -106,8 +106,8 @@ internal sealed class PropertyInspector : ScrollViewer {
             }
         }
         input.KeyDown += (_, e) => {
-            if (e.Key == Key.Enter) { Commit(); e.Handled = true; }
-            if (e.Key == Key.Escape) { Sync(); e.Handled = true; }
+            if (e.Key == Avalonia.Input.Key.Enter) { Commit(); e.Handled = true; }
+            if (e.Key == Avalonia.Input.Key.Escape) { Sync(); e.Handled = true; }
         };
         input.LostFocus += (_, _) => Commit();
         refresh.Add(() => { if (!input.IsFocused) Sync(); });

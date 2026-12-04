@@ -48,14 +48,14 @@ internal static class SchedulerChecks {
         Require(app.IsRunning() && Has("First starting") && Has("Second starting") && !Has("First frame"),
             "Parallel tasks start without blocking Run.");
         Require(AppContext.GetData("Recubin.SourceChecks.Unloaded") == null, "An active task keeps its load context.");
-        app.Scheduler.Advance();
+        AdvanceFrame();
         Require(Has("First frame") && !Has("Second frame") && !Has("One second"),
             "Sleep(0) resumes once per frame and timed Sleep is pending.");
         clock.Now = 999;
-        app.Scheduler.Advance();
+        AdvanceFrame();
         Require(Has("Second frame") && !Has("One second"), "Timed Sleep waits for a full second.");
         clock.Now = 1000;
-        app.Scheduler.Advance();
+        AdvanceFrame();
         Require(Has("One second"), "Timed Sleep resumes at one engine second.");
         PumpUntil(() => Has("Standard await") && !app.Scheduler.HasExecutions);
         Require(AppContext.GetData("Recubin.SourceChecks.Unloaded") is true, "Completed tasks release their load context.");
@@ -115,12 +115,17 @@ internal static class SchedulerChecks {
             return source;
         }
 
+        void AdvanceFrame() {
+            app.Scheduler.BeginFrame();
+            app.Scheduler.Resume();
+        }
+
         bool Has(string name) => workspace.Children.ContainsKey(name);
 
         void PumpUntil(Func<bool> condition) {
             long start = Stopwatch.GetTimestamp();
             while (!condition() && Stopwatch.GetElapsedTime(start).TotalSeconds < 5) {
-                app.Scheduler.Advance();
+                AdvanceFrame();
                 if (!condition()) Thread.Sleep(5);
             }
             Require(condition(), "Expected game-thread continuation did not complete.");

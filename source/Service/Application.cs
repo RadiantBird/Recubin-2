@@ -1,7 +1,37 @@
+using System.Numerics;
+
 namespace Recubin;
 
 public class Application : Service {
     internal SourceScheduler Scheduler { get; }
+    internal ApplicationInput Input { get; } = new();
+
+    public bool IsKeyDown(Key key) => Input.IsKeyDown(key);
+    public bool IsMouseButtonDown(MouseButton button) => Input.IsMouseButtonDown(button);
+
+    public Vector2 MousePosition => Input.MousePosition;
+    public Vector2 MouseDelta => Input.MouseDelta;
+    public Vector2 MouseWheelDelta => Input.MouseWheelDelta;
+
+    public event Action<Key> KeyPressed {
+        add { if (value != null) Input.KeyPressed.Add(Scheduler.Current(), value); }
+        remove { if (value != null) Input.KeyPressed.Remove(Scheduler.Current(), value); }
+    }
+
+    public event Action<Key> KeyReleased {
+        add { if (value != null) Input.KeyReleased.Add(Scheduler.Current(), value); }
+        remove { if (value != null) Input.KeyReleased.Remove(Scheduler.Current(), value); }
+    }
+
+    public event Action<MouseButton> MouseButtonPressed {
+        add { if (value != null) Input.MouseButtonPressed.Add(Scheduler.Current(), value); }
+        remove { if (value != null) Input.MouseButtonPressed.Remove(Scheduler.Current(), value); }
+    }
+
+    public event Action<MouseButton> MouseButtonReleased {
+        add { if (value != null) Input.MouseButtonReleased.Add(Scheduler.Current(), value); }
+        remove { if (value != null) Input.MouseButtonReleased.Remove(Scheduler.Current(), value); }
+    }
 
     public Application() : this(TimeProvider.System) {
     }

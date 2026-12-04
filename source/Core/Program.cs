@@ -30,11 +30,17 @@ internal static class Program {
                 using var physics = new PhysicsEngine(workspace);
                 using var renderer = new RenderEngine(workspace, camera);
                 renderer.init();
+                if (SDL.GetMouseFocus() == renderer.Window) {
+                    SDL.GetMouseState(out float x, out float y);
+                    scene.Input.MousePosition = new Vector2(x, y);
+                }
 
                 ulong previousPhysicsTicks = SDL.GetTicks();
-                while (!cancellationToken.IsCancellationRequested && renderer.pollEvents()) {
+                while (!cancellationToken.IsCancellationRequested) {
                     heartbeat.Pulse();
-                    scene.Scheduler.Advance();
+                    scene.Scheduler.BeginFrame();
+                    if (!renderer.pollEvents(scene.Input)) break;
+                    scene.Scheduler.Resume();
                     ulong physicsTicks = SDL.GetTicks();
                     user.UpdateCharacter(physics);
                     physics.Update(MathF.Min((physicsTicks - previousPhysicsTicks) / 1000f, 0.1f));
@@ -63,7 +69,8 @@ internal static class Program {
         long shutdown = Stopwatch.GetTimestamp();
         while (scheduler.HasExecutions && Stopwatch.GetElapsedTime(shutdown).TotalSeconds < 1) {
             heartbeat.Pulse();
-            scheduler.Advance();
+            scheduler.BeginFrame();
+            scheduler.Resume();
             if (scheduler.HasExecutions) Thread.Sleep(10);
         }
         if (scheduler.HasExecutions) Console.Error.WriteLine("Source tasks still active at engine shutdown.");

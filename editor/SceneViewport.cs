@@ -164,7 +164,7 @@ internal sealed class SceneViewport : Grid, IDisposable {
 
     protected override void OnPointerReleased(PointerReleasedEventArgs e) {
         base.OnPointerReleased(e);
-        if (gizmoPointer != e.Pointer || e.InitialPressMouseButton != MouseButton.Left) return;
+        if (gizmoPointer != e.Pointer || e.InitialPressMouseButton != Avalonia.Input.MouseButton.Left) return;
         gizmo.UpdateDrag(e.GetPosition(this));
         bool changed = gizmo.HasTransformChange;
         FinishGizmo(cancel: false);
@@ -190,7 +190,7 @@ internal sealed class SceneViewport : Grid, IDisposable {
     protected override void OnKeyDown(KeyEventArgs e) {
         base.OnKeyDown(e);
         if (gizmo.IsDragging) {
-            if (e.Key == Key.Escape) CancelGizmo();
+            if (e.Key == Avalonia.Input.Key.Escape) CancelGizmo();
             e.Handled = true;
             return;
         }

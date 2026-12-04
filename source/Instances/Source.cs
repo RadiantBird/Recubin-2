@@ -13,7 +13,7 @@ public sealed class Source : Resource {
     internal void Start(Application app, Workspace workspace, CancellationToken cancellationToken) {
         if (activeRun != null) return;
         string path = FilePath;
-        var run = new SourceExecution(app.Scheduler, this, path, cancellationToken);
+        var run = new SourceExecution(app, this, path, cancellationToken);
         activeRun = run;
         app.Scheduler.Run(run, () => Execute(path, workspace, run));
     }

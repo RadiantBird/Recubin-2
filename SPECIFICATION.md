@@ -95,6 +95,13 @@ Application:
 - ファイルの読み込み、コンパイル、エントリーポイント、実行のエラーは、Source 名とファイルパスを含めて標準エラーに出力する。コンパイルエラーにはソース上の位置と診断 ID が含まれる。エンジンは後続の Source と描画を続ける。Source は信頼できる C# ファイルを実行する機能である。
 - `dotnet run -- examples/source/SpawnCube.rcbn` でサンプルを再生できる。エディターから確認する場合は同じシーンを開いて Play を押す。再生ウィンドウに青い Cube が表示される。
 
+## Source の入力
+
+- `Application.IsKeyDown(Key)` と `Application.IsMouseButtonDown(MouseButton)` は再生ウィンドウの押下状態を返す。`Key` はキーボード配列に依存しない物理キーで、`MouseButton` は左右・中央・サイドボタンを持つ。
+- `app.KeyPressed += OnKey;` のように `KeyPressed`、`KeyReleased`、`MouseButtonPressed`、`MouseButtonReleased` を購読し、`-=` で解除できる。Source のゲームスレッドで状態更新後に発火し、キーリピートは Pressed に含まれない。フォーカス喪失時は押下中の入力を解除し、Released を発火する。
+- `MousePosition` はウィンドウ内の SDL 論理座標で右・下が正。`MouseDelta` と `MouseWheelDelta` は各フレームの累積量で、次の入力処理の開始時にゼロへ戻る。ホイールの向きは SDL の通常方向に揃える。
+- 入力コールバックが例外を投げても、同じイベントの後続コールバックは実行される。購読中は Source が有効であり、Source 停止時に購読を解除する。コールバックが開始した `app.Sleep()` は次フレームに再開する。
+
 ## Watchman
 
 - エンジンは Source を開始する前に独立した .NET 実行ファイル Watchman を起動する。ゲームスレッドは再生の進行に合わせ、標準入力パイプへ250 ms 以上の間隔で Heartbeat を送る。Watchman は 7 秒途絶えると対象のエンジンプロセスを強制終了し、診断を標準エラーへ出す。正常終了や監視先の消滅では Watchman も終了する。エディターとエンジンは別プロセスで動く。

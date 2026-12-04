@@ -157,11 +157,14 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
         Graphics.SetViewMode(0, ViewMode.Sequential);
     }
 
-    public bool pollEvents() {
+    internal bool pollEvents(ApplicationInput input) {
+        input.BeginFrame();
+        uint windowId = SDL.GetWindowID(window);
         while (SDL.PollEvent(out SDL.Event evt)) {
             if (evt.Type == (uint)SDL.EventType.Quit || evt.Type == (uint)SDL.EventType.WindowCloseRequested) {
                 return false;
             }
+            input.Process(evt, windowId);
         }
         if (!SDL.GetWindowSizeInPixels(window, out int width, out int height)) {
             throw new InvalidOperationException($"Could not get the window size: {SDL.GetError()}");

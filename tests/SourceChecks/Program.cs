@@ -89,7 +89,10 @@ try {
     });
     cooperative.Start(scene, workspace, stopDeadline.Token);
     Check(stopped.Wait(TimeSpan.FromSeconds(10)), "Stop releases a cooperating synchronous script.");
-    while (scene.Scheduler.HasExecutions) scene.Scheduler.Advance();
+    while (scene.Scheduler.HasExecutions) {
+        scene.Scheduler.BeginFrame();
+        scene.Scheduler.Resume();
+    }
 
     generated!.Destroy();
     File.Copy(sampleScript, stopScript, overwrite: true);
@@ -113,6 +116,7 @@ try {
     Check(diagnostics.ToString() == errors, "Cooperative stop and destroy leave diagnostics unchanged.");
     Console.WriteLine("Source checks passed.");
     SchedulerChecks.Run(temporaryDirectory);
+    InputChecks.Run(temporaryDirectory);
 }
 catch (Exception ex) {
     originalError.WriteLine(diagnostics.ToString());

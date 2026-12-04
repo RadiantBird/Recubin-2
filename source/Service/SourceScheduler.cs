@@ -24,9 +24,13 @@ internal sealed class SourceScheduler(TimeProvider timeProvider) {
         if (execution.TryFinish()) executions.Remove(execution);
     }
 
-    internal void Advance() {
+    internal void BeginFrame() {
         CheckGameThread();
         frame++;
+    }
+
+    internal void Resume() {
+        CheckGameThread();
         long now = Timestamp;
         for (int i = 0; i < executions.Count;) {
             var execution = executions[i];
@@ -67,12 +71,14 @@ internal sealed class SourceExecution : SynchronizationContext {
     private readonly CancellationTokenRegistration shutdown;
     private readonly object stopLock = new();
     private readonly Source source;
+    private readonly ApplicationInput input;
     private readonly string path;
     private Task? stopping;
     private volatile bool finished;
 
-    internal SourceExecution(SourceScheduler scheduler, Source source, string path, CancellationToken shutdownToken) {
-        Scheduler = scheduler;
+    internal SourceExecution(Application app, Source source, string path, CancellationToken shutdownToken) {
+        Scheduler = app.Scheduler;
+        input = app.Input;
         this.source = source;
         this.path = path;
         shutdown = shutdownToken.UnsafeRegister(static state => ((SourceExecution)state!).Stop(), this);
@@ -150,7 +156,8 @@ internal sealed class SourceExecution : SynchronizationContext {
             if (task.Exception is { } error) source.Report(path, error.ToString());
             return task.IsCompleted;
         });
-        if (tasks.Count != 0) return false;
+        if (cancellation.IsCancellationRequested) input.Unsubscribe(this);
+        if (tasks.Count != 0 || input.HasSubscriptions(this)) return false;
 
         lock (stopLock) {
             if (stopping is { IsCompleted: false }) return false;
