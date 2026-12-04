@@ -1,11 +1,29 @@
+using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using Avalonia;
 using Avalonia.OpenGL;
 
 namespace Recubin.Editor;
 
 internal static class Program {
+    private static Process? splash;
+
     [STAThread]
     public static int Main(string[] args) {
+        if (args is [StartupSplash.ChildArgument]) return StartupSplash.Show();
+        splash = StartupSplash.Start();
+        try {
+            return RunEditor(args);
+        }
+        finally {
+            CloseStartupSplash();
+        }
+    }
+
+    internal static void CloseStartupSplash() => StartupSplash.Close(Interlocked.Exchange(ref splash, null));
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static int RunEditor(string[] args) {
         return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
     }
 

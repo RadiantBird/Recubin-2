@@ -85,6 +85,8 @@ Application:
 
 ## エディター
 
+- 起動時は SDL3 で `intro.png` をプライマリ画面の中央に表示する。Avalonia のエディターウィンドウが開くと自動で閉じる。
+
 - `dotnet run --project editor/Recubin.Editor.csproj -- scene.rcbn` でエディターを起動する。パスを省略して Toolbar の Open からシーンを開くこともできる。Reload はファイルから読み直す。Frame は選択した Instance またはシーンを表示範囲に収める。
 - Explorer は読み込んだ Application とその子を表示する。起動直後は空。Viewport は Application 直下に Workspace が一つあるときに、既存レンダラーでシーンを描画する。左右のドック位置、分割幅、タブ表示を変更できる。
 - Viewport をクリックしてフォーカスすると、User と共通のカメラ操作を使える。Free は WASD で移動、Q/E で下降・上昇、矢印キーで回転する。Character は参照先の Root を中心に矢印キーで周回し、Character または Root がなければ Free と同じ操作になる。Programmable ではキー操作を受け付けない。操作の対象はプレビュー用カメラで、シーンのカメラやキャラクターは書き換えない。
