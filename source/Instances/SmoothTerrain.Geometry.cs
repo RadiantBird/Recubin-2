@@ -72,12 +72,15 @@ public sealed partial class SmoothTerrain {
         if (!solid && !fluid) return;
         // The mesher's sample halo can reference up to one neighboring chunk on any axis.
         for (int z=-1;z<=1;z++) for (int y=-1;y<=1;y++) for (int x=-1;x<=1;x++) {
+            // Liquid geometry only samples face neighbors; solid geometry also uses the corner halo.
+            bool fluidAffected = fluid && Math.Abs(x) + Math.Abs(y) + Math.Abs(z) <= 1;
+            if (!solid && !fluidAffected) continue;
             var affected = new VoxelCoord(key.X+x,key.Y+y,key.Z+z);
             if (geometry.TryGetValue(affected,out var entry)) {
                 if (solid) entry.Far = entry.Solid = null;
-                if (fluid) entry.Fluid = null;
+                if (fluidAffected) entry.Fluid = null;
             }
-            GeometryChanged?.Invoke(affected,solid,fluid);
+            GeometryChanged?.Invoke(affected,solid,fluidAffected);
         }
     }
 

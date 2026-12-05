@@ -69,7 +69,7 @@ internal static class DamBenchmark {
             app.Scheduler.Begin();
             Recubin.Program.RunSources(app, workspace, CancellationToken.None);
             using var renderer = new RenderEngine(workspace,camera);
-            renderer.init();
+            renderer.init(vsync:false);
             for (int i = 0; i < 45; i++) Render();
             MeasureFrames("Intact");
 
@@ -112,18 +112,36 @@ internal static class DamBenchmark {
             }
 
             void MeasureFrames(string name) {
+                int initialRefreshes = renderer.LiquidMeshRefreshCount;
                 var frames = new List<double>(BenchmarkFrames);
                 var ticks = new List<double>();
+                const double frameInterval = 1.0 / 60;
+                var clock = Stopwatch.StartNew();
+                double nextDraw = 0, fluidMilliseconds = 0;
                 for (int frame = 0; frame < BenchmarkFrames; frame++) {
                     long start = Stopwatch.GetTimestamp();
-                    if (frame % 6 == 0) ticks.Add(Tick());
+                    if (frame % 6 == 0) terrain.ScheduleFluidStep(workspace);
                     Render();
-                    double elapsed = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
-                    frames.Add(elapsed);
+                    nextDraw += frameInterval;
+                    double delay = nextDraw - clock.Elapsed.TotalSeconds;
+                    while (delay > 0.00025 && terrain.HasScheduledFluidWork) {
+                        long workStart = Stopwatch.GetTimestamp();
+                        double slice = Math.Min(delay - 0.00025, 0.004);
+                        terrain.ProcessFluidSlice(workStart + (long)(slice * Stopwatch.Frequency));
+                        fluidMilliseconds += Stopwatch.GetElapsedTime(workStart).TotalMilliseconds;
+                        delay = nextDraw - clock.Elapsed.TotalSeconds;
+                    }
+                    if (delay > 0) SDL.DelayPrecise((ulong)(delay * 1_000_000_000));
+                    if (frame % 6 == 5) {
+                        ticks.Add(fluidMilliseconds);
+                        fluidMilliseconds = 0;
+                    }
+                    frames.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
                 }
                 Report(name + " frame",frames);
-                Report(name + " fluid tick",ticks);
-                Console.WriteLine($"{name}: {1000/frames.Average():F1} FPS (frame wall time, includes VSync).");
+                Report(name + " fluid work per 10 Hz period",ticks);
+                Console.WriteLine($"{name}: {renderer.LiquidMeshRefreshCount-initialRefreshes} liquid mesh refreshes across {BenchmarkFrames} frames.");
+                Console.WriteLine($"{name}: {1000/frames.Average():F1} FPS (software paced); active cells={terrain.ActiveFluidCells}; carried visits={terrain.PendingFluidVisits}.");
             }
         } finally {
             app?.Scheduler.Stop();

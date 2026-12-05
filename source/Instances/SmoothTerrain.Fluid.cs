@@ -5,13 +5,21 @@ namespace Recubin;
 
 public sealed partial class SmoothTerrain {
     internal const float FluidStep = 0.1f;
-    private const double FluidBudgetMilliseconds = 4;
+
     private const int BudgetCheckInterval = 8;
     internal static readonly VoxelCoord[] Neighbors =
         [new(1,0,0),new(-1,0,0),new(0,1,0),new(0,-1,0),new(0,0,1),new(0,0,-1)];
     private Vector3? lastGravity;
     private VoxelCoord? wetCursor;
     private bool seedWetChunks = true;
+    private long pendingFluidVisits;
+    private int fluidVisitTurn;
+
+    internal long PendingFluidVisits => pendingFluidVisits;
+    internal int ActiveFluidCells => Store.ActiveCellCount;
+
+    internal bool HasScheduledFluidWork =>
+        lastGravity is { } down && down != Vector3.Zero && (pendingFluidVisits != 0 || seedWetChunks);
 
     internal bool FluidActive => FilePath.Length != 0 && (seedWetChunks || Store.HasActiveCells);
 
@@ -25,6 +33,8 @@ public sealed partial class SmoothTerrain {
         lastGravity = null;
         wetCursor = null;
         seedWetChunks = true;
+        pendingFluidVisits = 0;
+        fluidVisitTurn = 0;
     }
 
     private void WakeNeighbors(VoxelCoord cell) {
@@ -40,15 +50,22 @@ public sealed partial class SmoothTerrain {
     }
 
     internal void StepFluid(Workspace workspace) {
+        ScheduleFluidStep(workspace);
+        ProcessFluidSlice(Stopwatch.GetTimestamp() + Stopwatch.Frequency * 9 / 100);
+    }
+
+    internal void ScheduleFluidStep(Workspace workspace) {
         Vector3 down = FluidDown(workspace);
         var target = Store;
-        if (target.FluidBounds is not { } bounds) {
+        if (target.FluidBounds == null) {
             seedWetChunks = false;
             return;
         }
         if (lastGravity != down) {
             target.ClearActiveCells();
             wetCursor = null;
+            pendingFluidVisits = 0;
+            fluidVisitTurn = 0;
             seedWetChunks = down != Vector3.Zero;
             lastGravity = down;
         }
@@ -56,16 +73,24 @@ public sealed partial class SmoothTerrain {
             if (target.HasActiveCells) target.ClearActiveCells();
             return;
         }
-        if (!seedWetChunks && !target.HasActiveCells) return;
+        // Grant one visit per currently active cell. Previously granted visits carry over.
+        pendingFluidVisits += target.ActiveCellCount;
+    }
 
-        // The work deadline is soft because committing and spilling chunks can add time.
-        long started = Stopwatch.GetTimestamp();
+    internal void ProcessFluidSlice(long deadline) {
+        if (!HasScheduledFluidWork) return;
+        var target = Store;
+        Vector3 down = lastGravity!.Value;
+        VoxelBounds bounds = target.FluidBounds!.Value;
+        long remaining = pendingFluidVisits;
+        int turn = fluidVisitTurn;
         var nextCursor = wetCursor;
         bool nextSeed = seedWetChunks;
         var edited = new Dictionary<VoxelCoord, TerrainChunk>();
         var batchEdits = new HashSet<VoxelCoord>();
         target.AtomicEdit(() => {
-            if (nextSeed && !target.HasActiveCells) {
+            if (nextSeed) {
+                int previouslyActive = target.ActiveCellCount;
                 var keys = target.NextWetChunks(nextCursor ?? new(int.MinValue,int.MinValue,int.MinValue), 1);
                 if (keys.Count == 0) nextSeed = false;
                 else {
@@ -76,23 +101,25 @@ public sealed partial class SmoothTerrain {
                         if (cells[i].Amount != 0) target.Activate(TerrainChunk.CellAt(first, i));
                     }
                 }
+                remaining += target.ActiveCellCount - previouslyActive;
             }
 
-            int processed = 0;
             do {
-                for (int i = 0; i < BudgetCheckInterval; i++) {
-                    // Reserve every fourth visit for the regular queue while it has work.
-                    if (!target.TryPopActiveCell(preferFront: processed % 4 != 3, out var cell)) break;
-                    processed++;
+                for (int i = 0; i < BudgetCheckInterval && remaining > 0; i++) {
+                    // Reserve every fourth visit for the regular queue across slices.
+                    if (!target.TryPopActiveCell(preferFront: turn != 3, out var cell)) break;
+                    turn = (turn + 1) % 4;
+                    remaining--;
                     Process(cell);
                 }
                 foreach (var key in batchEdits) target.Stage(key, edited[key]);
                 batchEdits.Clear();
-            } while (target.HasActiveCells &&
-                Stopwatch.GetElapsedTime(started).TotalMilliseconds < FluidBudgetMilliseconds);
+            } while (remaining > 0 && target.HasActiveCells && Stopwatch.GetTimestamp() < deadline);
         });
         wetCursor = nextCursor;
         seedWetChunks = nextSeed;
+        pendingFluidVisits = target.HasActiveCells ? remaining : 0;
+        fluidVisitTurn = turn;
         foreach (var key in edited.Keys) InvalidateMeshes(key, solid: false, fluid: true);
 
         void Process(VoxelCoord cell) {

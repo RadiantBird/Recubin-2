@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 using BepuPhysics;
 using BepuPhysics.Collidables;
@@ -10,6 +11,8 @@ internal partial class PhysicsEngine {
     private readonly HashSet<CollidableReference> terrainCollidables = new();
     private bool terrainTreeDirty = true;
     private float fluidTime;
+    private int nextFluidTerrain;
+    private bool fluidFallbackPending;
 
     private sealed class TerrainPhysics {
         internal readonly Dictionary<VoxelCoord,(StaticHandle Handle, TypedIndex Shape)> Statics = new();
@@ -49,13 +52,42 @@ internal partial class PhysicsEngine {
             if (state.Error != null) continue;
             try {
                 SyncTerrain(terrain,state,deltaTime);
-                if (liquidStep) terrain.StepFluid(workspace);
+                if (liquidStep) {
+                    terrain.ScheduleFluidStep(workspace);
+                    fluidFallbackPending |= terrain.HasScheduledFluidWork;
+                }
             } catch (Exception error) when (error is IOException or InvalidDataException or Microsoft.Data.Sqlite.SqliteException or InvalidOperationException) {
-                foreach (var key in state.Statics.Keys.ToArray()) RemoveTerrainStatic(state,key);
-                state.Error = error.Message;
-                Console.Error.WriteLine($"Terrain '{terrain.Name}' ({terrain.FilePath}): {error.Message}");
+                ReportTerrainFailure(terrain,state,error);
             }
         }
+    }
+
+    internal bool ProcessPendingFluid(double idleSeconds) {
+        if (terrains.Count == 0 || (idleSeconds < 0.00075 && !fluidFallbackPending)) return false;
+        // Give other terrain instances and the next engine deadline a chance between slices.
+        double sliceSeconds = Math.Clamp(idleSeconds - 0.00025, 0.0005, 0.004);
+        long deadline = Stopwatch.GetTimestamp() + (long)(sliceSeconds * Stopwatch.Frequency);
+        for (int i = 0; i < terrains.Count; i++) {
+            int index = (nextFluidTerrain + i) % terrains.Count;
+            var terrain = terrains[index];
+            if (!terrain.HasScheduledFluidWork || !terrainPhysics.TryGetValue(terrain, out var state) || state.Error != null) continue;
+            nextFluidTerrain = (index + 1) % terrains.Count;
+            fluidFallbackPending = false;
+            try {
+                terrain.ProcessFluidSlice(deadline);
+            } catch (Exception error) when (error is IOException or InvalidDataException or Microsoft.Data.Sqlite.SqliteException or InvalidOperationException) {
+                ReportTerrainFailure(terrain,state,error);
+            }
+            return true;
+        }
+        fluidFallbackPending = false;
+        return false;
+    }
+
+    private void ReportTerrainFailure(SmoothTerrain terrain, TerrainPhysics state, Exception error) {
+        foreach (var key in state.Statics.Keys.ToArray()) RemoveTerrainStatic(state,key);
+        state.Error = error.Message;
+        Console.Error.WriteLine($"Terrain '{terrain.Name}' ({terrain.FilePath}): {error.Message}");
     }
 
     private void TerrainChanged(SmoothTerrain terrain, VoxelCoord? key, bool solid) {

@@ -19,6 +19,7 @@ internal static class TerrainChecks {
                 Fluid(Path.Combine(directory.FullName,$"water-{Guid.NewGuid():N}.sterrain"),gravity);
             }
             CrossChunkFluid(Path.Combine(directory.FullName,"cross-chunk.sterrain"));
+            FluidWorkCarryover(Path.Combine(directory.FullName,"fluid-carryover.sterrain"));
             SampleScenes(directory.FullName);
             Console.WriteLine(render ? "Terrain, water and GPU readback checks passed." : "Terrain and water checks passed.");
         } finally {
@@ -215,26 +216,50 @@ internal static class TerrainChecks {
             if (render) {
                 floorTarget.Parent = null;
                 terrain.Fill(Box(-10,-2,-8,10,0,8),TerrainMaterial.Rock,RockColor);
-                terrain.SetVoxels(Box(2,1,-2,6,2,2),Water(0.82f));
                 var sun = new DirectionalLight { Direction = new(-1,-2,-1),Parent=workspace };
                 sun.Source.Brightness = 0.65f;
                 var camera = new Camera();
                 Vector3 eye = new(5,9,14);
                 Matrix4x4.Invert(Matrix4x4.CreateLookAt(eye,Vector3.Zero,Vector3.UnitY),out var cameraWorld);
                 camera.CFrame = new(eye,Quaternion.CreateFromRotationMatrix(cameraWorld));
-                using var renderer = new RenderEngine(workspace,camera);
+                var clock = new MeshClock();
+                using var renderer = new RenderEngine(workspace,camera) { TerrainClock = clock };
                 renderer.InitializeViewport();
+                byte[] dryBaseline = CaptureComplete(renderer);
+                terrain.SetVoxels(Box(2,1,0,6,2,3),Water(0.82f));
                 byte[] image = CaptureComplete(renderer);
                 Require(CountPixels(image,(r,g,b) => r>80 && r>g+24 && r>b+30)>2000,"visible solid terrain pixels");
-                // Blue water blends over the brown ground.
-                Require(CountPixels(image,(r,g,b) => b>r+12 && g>r+4)>100,"visible fluid surface pixels");
+                Require(!image.SequenceEqual(dryBaseline),"liquid changes the actual rendered frame");
+                // Edit an interior region of one chunk twice during the cooldown.
+                int refreshes = renderer.LiquidMeshRefreshCount;
+                var surface = Box(2,2,1,6,2,2);
+                terrain.SetVoxels(surface,Water(0.55f));
+                Require(Capture(renderer).SequenceEqual(image) && renderer.TerrainUploadPending,
+                    "the previous liquid mesh remains visible while refresh is pending");
+                terrain.SetVoxels(surface,Water(0.25f));
+                Capture(renderer);
+                Require(renderer.LiquidMeshRefreshCount == refreshes,"two changes do not trigger intermediate uploads");
+                clock.Milliseconds = 150;
+                byte[] refreshed = CaptureComplete(renderer);
+                Require(renderer.LiquidMeshRefreshCount == refreshes + 1 && !refreshed.SequenceEqual(image),
+                    "only one upload reflects the latest liquid surface");
+                terrain.SetVoxels(Box(2,1,0,6,2,3),Voxel.Empty);
+                byte[] drained = CaptureComplete(renderer);
+                Require(drained.SequenceEqual(dryBaseline),"a fully drained chunk returns to the dry reference image");
+
                 terrain.Carve(Box(-3,-2,-3,1,0,3));
                 byte[] carved = CaptureComplete(renderer);
-                Require(!image.SequenceEqual(carved),"GPU mesh updates after carving");
+                Require(!drained.SequenceEqual(carved),"GPU mesh updates after carving");
             }
         } finally {
             terrain.DiscardChanges();
         }
+    }
+
+    private sealed class MeshClock : TimeProvider {
+        internal long Milliseconds;
+        public override long TimestampFrequency => 1000;
+        public override long GetTimestamp() => Milliseconds;
     }
 
     private static byte[] CaptureComplete(RenderEngine renderer) {
@@ -301,6 +326,38 @@ internal static class TerrainChecks {
         }
 
         int Amount(VoxelBounds bounds) => terrain.GetVoxels(bounds).Sum(item => (int)MathF.Round(item.Value.FluidLevel*ushort.MaxValue));
+    }
+
+    private static void FluidWorkCarryover(string path) {
+        var workspace = new Workspace();
+        var region = Box(0,0,0,7,0,7);
+        var terrain = Create(path, region);
+        try {
+            terrain.ScheduleFluidStep(workspace);
+            terrain.ProcessFluidSlice(long.MaxValue); // Finish discovering the empty file.
+            terrain.SetVoxels(region, Water(1));
+            Require(!terrain.HasScheduledFluidWork, "new work is granted at the 10 Hz boundary");
+            terrain.ScheduleFluidStep(workspace);
+            Require(terrain.PendingFluidVisits == 64, "a period grants one visit per active cell");
+            terrain.ProcessFluidSlice(long.MinValue);
+            Require(terrain.PendingFluidVisits > 0 && terrain.PendingFluidVisits < 64, "a short slice retains unfinished work");
+            long carried = terrain.PendingFluidVisits;
+            int active = terrain.ActiveFluidCells;
+            terrain.ScheduleFluidStep(workspace);
+            Require(terrain.PendingFluidVisits == carried + active, "the next period adds work without dropping the backlog");
+            terrain.ProcessFluidSlice(long.MaxValue);
+            Require(!terrain.HasScheduledFluidWork && !terrain.FluidActive && terrain.PendingFluidVisits == 0,
+                "stability clears the accumulated work");
+            Require(terrain.GetVoxels(region).All(item => item.Value.FluidLevel == 1), "work slicing preserves the water volume");
+
+            terrain.SetVoxel(default, Water(0.5f));
+            terrain.ScheduleFluidStep(workspace);
+            terrain.FluidGravity = Vector3.Zero;
+            terrain.ScheduleFluidStep(workspace);
+            Require(!terrain.HasScheduledFluidWork && terrain.PendingFluidVisits == 0, "zero gravity clears scheduled work");
+        } finally {
+            terrain.DiscardChanges();
+        }
     }
 
     private static void CrossChunkFluid(string path) {

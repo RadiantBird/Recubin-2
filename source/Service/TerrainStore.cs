@@ -290,7 +290,8 @@ internal sealed class TerrainStore : IDisposable {
     private readonly List<(LinkedListNode<VoxelCoord> Node, LinkedList<VoxelCoord>? OldLane,
         LinkedListNode<VoxelCoord>? OldNext)> frontierUndo = new();
 
-    internal bool HasActiveCells => queuedCells.Count != 0;
+    internal int ActiveCellCount => queuedCells.Count;
+    internal bool HasActiveCells => ActiveCellCount != 0;
 
     internal void ClearActiveCells() {
         activeCells.Clear();

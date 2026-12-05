@@ -58,6 +58,7 @@ internal static class Program {
                         renderer.draw();
                     }
                     double delay = Math.Min(nextUpdate, nextDraw) - clock.Elapsed.TotalSeconds;
+                    if (physics.ProcessPendingFluid(delay)) continue;
                     if (delay > 0) SDL.DelayPrecise((ulong)(delay * 1_000_000_000));
                 }
                 return 0;

@@ -7,6 +7,8 @@ namespace Recubin;
 internal unsafe partial class RenderEngine {
     private const int TerrainUploadBudget = 6;
     private const int TerrainGpuLimit = 384;
+    private const int LiquidUploadsPerFrame = 2;
+    private static readonly TimeSpan LiquidRefreshInterval = TimeSpan.FromMilliseconds(150);
     private readonly List<SmoothTerrain> terrains = new();
     private readonly Dictionary<SmoothTerrain,TerrainView> terrainViews = new();
     private readonly List<TerrainDraw> opaqueTerrain = new();
@@ -14,7 +16,10 @@ internal unsafe partial class RenderEngine {
     private readonly List<TerrainDraw> shadowTerrain = new();
     private ProgramHandle terrainProgram = new(ushort.MaxValue);
     private VertexLayout terrainLayout;
+    private int terrainRotation;
     internal bool TerrainUploadPending { get; private set; }
+    internal int LiquidMeshRefreshCount { get; private set; }
+    internal TimeProvider TerrainClock { get; init; } = TimeProvider.System;
 
     private readonly record struct TerrainDraw(GpuTerrainMesh Mesh, Matrix4x4 Transform, float DistanceSquared);
     private readonly record struct GpuTerrainMesh(VertexBufferHandle Vertices, IndexBufferHandle Indices) {
@@ -28,14 +33,15 @@ internal unsafe partial class RenderEngine {
         internal readonly Dictionary<VoxelCoord, RenderChunk> Buffers = new();
         internal HashSet<VoxelCoord> SolidKeys = new(), FluidKeys = new();
         internal VoxelBounds? Range;
-        internal bool Dirty = true;
+        internal bool SolidIndexDirty = true, FluidIndexDirty = true;
         internal string? Error;
         internal required Action<VoxelCoord?,bool,bool> Changed;
     }
 
     private sealed class RenderChunk {
         internal GpuTerrainMesh? Solid, Liquid;
-        internal bool SolidReady, FluidReady, Far;
+        internal bool SolidReady, FluidReady, FluidDirty, Far;
+        internal long LastFluidUpload;
         internal Vector3 Down;
     }
 
@@ -76,10 +82,15 @@ internal unsafe partial class RenderEngine {
 
     private void TerrainChanged(SmoothTerrain terrain, VoxelCoord? key, bool solid, bool fluid) {
         var view = terrainViews[terrain];
-        view.Dirty = true;
+        view.SolidIndexDirty |= solid;
+        view.FluidIndexDirty |= fluid;
         view.Error = null;
         if (key is { } coordinate) {
-            if (view.Buffers.TryGetValue(coordinate,out var buffer)) Release(buffer,solid,fluid);
+            if (view.Buffers.TryGetValue(coordinate,out var buffer)) {
+                if (solid) Release(buffer,solid:true,fluid:false);
+                // The current buffer can be drawn while several liquid edits accumulate.
+                buffer.FluidDirty |= fluid;
+            }
         } else {
             foreach (var buffer in view.Buffers.Values) Release(buffer,true,true);
             view.Buffers.Clear();
@@ -96,6 +107,7 @@ internal unsafe partial class RenderEngine {
             buffer.Liquid?.Release();
             buffer.Liquid = null;
             buffer.FluidReady = false;
+            buffer.FluidDirty = false;
         }
     }
 
@@ -107,12 +119,18 @@ internal unsafe partial class RenderEngine {
         foreach (var terrain in terrainViews.Keys.Where(t => !terrains.Contains(t) || t.FilePath.Length == 0).ToArray()) RemoveTerrainView(terrain);
         Matrix4x4 viewProjection = Camera.View * Camera.Projection;
         Vector3 eye = Camera.WorldPosition;
-        foreach (var terrain in terrains) {
+        int liquidBudget = LiquidUploadsPerFrame;
+        long now = TerrainClock.GetTimestamp();
+        if (terrains.Count == 0) return;
+        int first = terrainRotation % terrains.Count;
+        terrainRotation = (first + 1) % terrains.Count;
+        for (int index = 0; index < terrains.Count; index++) {
+            var terrain = terrains[(first + index) % terrains.Count];
             if (terrain.FilePath.Length == 0) continue;
             var view = GetTerrainView(terrain);
             if (view.Error != null) continue;
             try {
-                PrepareTerrain(terrain,view,eye,viewProjection);
+                PrepareTerrain(terrain,view,eye,viewProjection,ref liquidBudget,now);
             } catch (Exception error) when (error is IOException or InvalidDataException or Microsoft.Data.Sqlite.SqliteException or InvalidOperationException) {
                 view.Error = error.Message;
                 Console.Error.WriteLine($"Terrain '{terrain.Name}' ({terrain.FilePath}): {error.Message}");
@@ -120,15 +138,20 @@ internal unsafe partial class RenderEngine {
         }
     }
 
-    private void PrepareTerrain(SmoothTerrain terrain, TerrainView view, Vector3 eye, Matrix4x4 viewProjection) {
+    private void PrepareTerrain(SmoothTerrain terrain, TerrainView view, Vector3 eye, Matrix4x4 viewProjection,
+        ref int liquidBudget, long now) {
         Vector3 radius = new(100);
         VoxelBounds range = terrain.ChunkRange(eye-radius,eye+radius);
-        if (view.Dirty || view.Range != range) {
+        bool rangeChanged = view.Range != range;
+        if (view.SolidIndexDirty || rangeChanged) {
             view.SolidKeys = terrain.MeshCandidates(range,solid:true,fluid:false);
-            view.FluidKeys = terrain.MeshCandidates(range,solid:false,fluid:true);
-            view.Range = range;
-            view.Dirty = false;
+            view.SolidIndexDirty = false;
         }
+        if (view.FluidIndexDirty || rangeChanged) {
+            view.FluidKeys = terrain.MeshCandidates(range,solid:false,fluid:true);
+            view.FluidIndexDirty = false;
+        }
+        view.Range = range;
 
         float scale = terrain.CellSize;
         float width = scale*TerrainChunk.Size;
@@ -149,6 +172,14 @@ internal unsafe partial class RenderEngine {
             view.Buffers.Remove(key);
         }
 
+        // Give new chunks and the longest-waiting visible meshes the first slots.
+        var liquidUploads = selected.Where(candidate => candidate.Visible && view.FluidKeys.Contains(candidate.Key))
+            .Select(candidate => (candidate.Key, Buffer: view.Buffers.GetValueOrDefault(candidate.Key)))
+            .Where(item => item.Buffer is not { FluidReady: true } || (
+                (item.Buffer.FluidDirty || item.Buffer.Down != down) &&
+                TerrainClock.GetElapsedTime(item.Buffer.LastFluidUpload,now) >= LiquidRefreshInterval))
+            .OrderBy(item => item.Buffer is { FluidReady: true } buffer ? buffer.LastFluidUpload : long.MinValue)
+            .Take(liquidBudget).Select(item => item.Key).ToHashSet();
         int budget = TerrainUploadBudget;
         foreach (var candidate in selected) {
             var key = candidate.Key;
@@ -177,16 +208,28 @@ internal unsafe partial class RenderEngine {
                 shadowTerrain.Add(draw);
                 if (candidate.Visible) opaqueTerrain.Add(draw);
             }
+            if (!view.FluidKeys.Contains(key)) {
+                if (buffer.FluidReady) Release(buffer,solid:false,fluid:true);
+                continue;
+            }
             if (!candidate.Visible) continue;
-            bool fluidPending = view.FluidKeys.Contains(key) && (!buffer.FluidReady || buffer.Down != down);
-            if (budget == 0 && fluidPending) TerrainUploadPending = true;
-            if (budget > 0 && fluidPending) {
-                var replacement = UploadTerrain(terrain.FluidMesh(key,down));
-                buffer.Liquid?.Release();
-                buffer.Liquid = replacement;
-                buffer.FluidReady = true;
-                buffer.Down = down;
-                budget--;
+
+            bool fluidPending = !buffer.FluidReady || buffer.FluidDirty || buffer.Down != down;
+            if (fluidPending) {
+                if (budget > 0 && liquidUploads.Contains(key)) {
+                    var replacement = UploadTerrain(terrain.FluidMesh(key,down));
+                    buffer.Liquid?.Release();
+                    buffer.Liquid = replacement;
+                    buffer.FluidReady = true;
+                    buffer.FluidDirty = false;
+                    buffer.Down = down;
+                    buffer.LastFluidUpload = now;
+                    LiquidMeshRefreshCount++;
+                    liquidBudget--;
+                    budget--;
+                } else {
+                    TerrainUploadPending = true;
+                }
             }
             if (buffer.Liquid is { } liquid) visibleLiquids.Add(new(liquid,transform,candidate.Distance));
         }
