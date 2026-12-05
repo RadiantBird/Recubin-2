@@ -12,12 +12,15 @@ internal sealed class TerrainStore : IDisposable {
     private readonly SqliteConnection connection;
     private readonly Dictionary<VoxelCoord, LinkedListNode<(VoxelCoord Key, TerrainChunk Chunk)>> cache = new();
     private readonly LinkedList<(VoxelCoord Key, TerrainChunk Chunk)> lru = new();
+    private sealed record DirtyChunk(TerrainChunk Chunk, int Flags, bool Populated);
+    private readonly Dictionary<VoxelCoord, DirtyChunk> dirtyChunks = new();
+    private readonly List<KeyValuePair<VoxelCoord, DirtyChunk>> dirtyBeforeTransaction = new(CacheLimit);
     private SqliteTransaction? transaction;
     private long revision;
     internal float CellSize { get; }
     internal VoxelBounds? FluidBounds { get; }
     internal int CachedChunks => cache.Count;
-    internal bool Dirty => (long)Scalar("SELECT EXISTS(SELECT 1 FROM edits) OR EXISTS(SELECT 1 FROM user_edits)")! != 0;
+    internal bool Dirty => dirtyChunks.Count != 0 || (long)Scalar("SELECT EXISTS(SELECT 1 FROM edits) OR EXISTS(SELECT 1 FROM user_edits)")! != 0;
 
     private const string MainTables = """
         CREATE TABLE metadata (id INTEGER PRIMARY KEY CHECK (id=1), revision INTEGER NOT NULL,
@@ -158,16 +161,24 @@ internal sealed class TerrainStore : IDisposable {
             throw new InvalidOperationException("The terrain file changed. Reopen it or explicitly discard the current edits before continuing.");
         }
         var chunk = row.IsDBNull(1) ? TerrainChunk.Empty : Decode((byte[])row.GetValue(1));
+        row.Close();
         Remember(key, chunk);
         return chunk;
     }
 
     private void Remember(VoxelCoord key, TerrainChunk chunk) {
-        if (cache.Remove(key, out var previous)) lru.Remove(previous);
+        if (cache.Remove(key, out var previous)) {
+            lru.Remove(previous);
+        } else if (cache.Count == CacheLimit) {
+            VoxelCoord oldest = lru.Last!.Value.Key;
+            if (dirtyChunks.TryGetValue(oldest, out var dirty)) {
+                PersistStaged(oldest, dirty);
+                dirtyChunks.Remove(oldest);
+            }
+            cache.Remove(oldest);
+            lru.RemoveLast();
+        }
         cache.Add(key, lru.AddFirst((key, chunk)));
-        if (cache.Count <= CacheLimit) return;
-        cache.Remove(lru.Last!.Value.Key);
-        lru.RemoveLast();
     }
 
     internal void Stage(VoxelCoord key, TerrainChunk chunk) {
@@ -178,15 +189,20 @@ internal sealed class TerrainStore : IDisposable {
             if (cell.Density > 0) flags |= 1;
             if (cell.Amount != 0) flags |= 2;
         }
+        var dirty = new DirtyChunk(populated ? chunk : TerrainChunk.Empty, flags, populated);
+        Remember(key, dirty.Chunk);
+        dirtyChunks[key] = dirty;
+    }
+
+    private void PersistStaged(VoxelCoord key, DirtyChunk dirty) {
         using var command = Command("""
             INSERT INTO edits(x,y,z,flags,data) VALUES($x,$y,$z,$flags,$data)
             ON CONFLICT(x,y,z) DO UPDATE SET flags=excluded.flags,data=excluded.data
             """);
         Bind(command, key);
-        command.Parameters.AddWithValue("$flags", flags);
-        command.Parameters.AddWithValue("$data", populated ? Encode(chunk) : DBNull.Value);
+        command.Parameters.AddWithValue("$flags", dirty.Flags);
+        command.Parameters.AddWithValue("$data", dirty.Populated ? Encode(dirty.Chunk) : DBNull.Value);
         command.ExecuteNonQuery();
-        Remember(key, populated ? chunk : TerrainChunk.Empty);
     }
 
     internal List<VoxelCoord> Find(VoxelBounds bounds, int flags) {
@@ -205,7 +221,13 @@ internal sealed class TerrainStore : IDisposable {
         command.Parameters.AddWithValue("$flags", flags);
         using var rows = command.ExecuteReader();
         var keys = new List<VoxelCoord>();
-        while (rows.Read()) keys.Add(new(rows.GetInt32(0), rows.GetInt32(1), rows.GetInt32(2)));
+        while (rows.Read()) {
+            VoxelCoord key = new(rows.GetInt32(0), rows.GetInt32(1), rows.GetInt32(2));
+            if (!dirtyChunks.ContainsKey(key)) keys.Add(key);
+        }
+        foreach (var (key, dirty) in dirtyChunks) {
+            if ((dirty.Flags & flags) != 0 && bounds.Contains(key)) keys.Add(key);
+        }
         return keys;
     }
 
@@ -220,11 +242,26 @@ internal sealed class TerrainStore : IDisposable {
             ) ORDER BY x,y,z LIMIT $count
             """);
         Bind(command, after);
-        command.Parameters.AddWithValue("$count", count);
+        command.Parameters.AddWithValue("$count", count + dirtyChunks.Count);
         using var rows = command.ExecuteReader();
         var keys = new List<VoxelCoord>();
-        while (rows.Read()) keys.Add(new(rows.GetInt32(0), rows.GetInt32(1), rows.GetInt32(2)));
+        while (rows.Read()) {
+            VoxelCoord key = new(rows.GetInt32(0), rows.GetInt32(1), rows.GetInt32(2));
+            if (!dirtyChunks.ContainsKey(key)) keys.Add(key);
+        }
+        foreach (var (key, dirty) in dirtyChunks) {
+            if ((dirty.Flags & 2) != 0 && CompareKeys(key, after) > 0) keys.Add(key);
+        }
+        keys.Sort(CompareKeys);
+        if (keys.Count > count) keys.RemoveRange(count, keys.Count - count);
         return keys;
+    }
+
+    private static int CompareKeys(VoxelCoord left, VoxelCoord right) {
+        int x = left.X.CompareTo(right.X);
+        if (x != 0) return x;
+        int y = left.Y.CompareTo(right.Y);
+        return y != 0 ? y : left.Z.CompareTo(right.Z);
     }
 
     internal (string Schema, byte[] Json)? ReadUser(VoxelCoord cell) {
@@ -313,6 +350,7 @@ internal sealed class TerrainStore : IDisposable {
             CheckRevision();
             if (!Dirty) return;
             changed = true;
+            foreach (var (key, dirty) in dirtyChunks) PersistStaged(key, dirty);
             Execute("""
                 DELETE FROM chunks WHERE (x,y,z) IN (SELECT x,y,z FROM edits WHERE data IS NULL);
                 INSERT INTO chunks(x,y,z,flags,data) SELECT x,y,z,flags,data FROM edits WHERE data IS NOT NULL
@@ -324,20 +362,28 @@ internal sealed class TerrainStore : IDisposable {
                 DELETE FROM user_edits;
                 """);
         });
-        if (changed) revision++;
+        if (changed) {
+            revision++;
+            dirtyChunks.Clear();
+        }
     }
 
     private void InTransaction(bool deferred, Action action) {
         using var tx = connection.BeginTransaction(deferred);
         transaction = tx;
+        dirtyBeforeTransaction.AddRange(dirtyChunks);
         try {
             action();
             tx.Commit();
         } catch {
+            dirtyChunks.Clear();
+            foreach (var (key, before) in dirtyBeforeTransaction) dirtyChunks.Add(key, before);
             cache.Clear();
             lru.Clear();
+            foreach (var (key, dirty) in dirtyChunks) cache.Add(key, lru.AddFirst((key, dirty.Chunk)));
             throw;
         } finally {
+            dirtyBeforeTransaction.Clear();
             transaction = null;
         }
     }

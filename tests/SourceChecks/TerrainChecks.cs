@@ -13,6 +13,7 @@ internal static class TerrainChecks {
         try {
             Storage(Path.Combine(directory.FullName,"storage.sterrain"));
             FrontierRollback(Path.Combine(directory.FullName,"frontier.sterrain"));
+            DeferredChunks(Path.Combine(directory.FullName,"deferred.sterrain"));
             MeshAndPhysics(Path.Combine(directory.FullName,"physics.sterrain"),render);
             foreach (Vector3? gravity in new Vector3?[]{null,new(1,-1,0),Vector3.Zero}) {
                 Fluid(Path.Combine(directory.FullName,$"water-{Guid.NewGuid():N}.sterrain"),gravity);
@@ -84,6 +85,38 @@ internal static class TerrainChecks {
             Require(store.PopActiveCells(4).SequenceEqual(new[] { left, right }), "rollback restores queue order and removes new work");
         });
         Require(!store.HasActiveCells, "frontier drains across chunk boundaries");
+    }
+
+    private static void DeferredChunks(string path) {
+        TerrainStore.Create(path, 1, null);
+        VoxelCoord old = new(0, 0, 0), fresh = new(1, 0, 0);
+        var wet = new TerrainChunk();
+        wet.Cells[0] = TerrainCell.Empty with { Fluid = FluidType.Water, Amount = 123 };
+        using (var store = new TerrainStore(path)) {
+            store.AtomicEdit(() => store.Stage(old, wet));
+            store.Save();
+
+            store.AtomicEdit(() => {
+                store.Stage(old, TerrainChunk.Empty);
+                store.Stage(fresh, wet);
+            });
+            Require(store.Dirty, "resident edits are unsaved");
+            Require(store.Find(Box(0,0,0,1,0,0), 2).SequenceEqual(new[] { fresh }), "resident edits replace indexed results");
+            Require(store.NextWetChunks(new(-1,0,0), 1).SequenceEqual(new[] { fresh }), "a resident deletion masks a saved wet chunk");
+
+            Throws<IOException>(() => store.AtomicEdit(() => {
+                for (int i = 2; i <= TerrainStore.CacheLimit + 2; i++) store.Stage(new(i,0,0), wet);
+                Require(store.Read(fresh).Cells[0].Amount == 123, "dirty eviction can be reloaded before save");
+                throw new IOException("Simulated edit failure after spilling dirty chunks.");
+            }));
+            Require(store.Read(old).Cells[0].Amount == 0 && store.Read(fresh).Cells[0].Amount == 123,
+                "rollback preserves earlier resident edits even after spilling");
+            Require(store.Read(new(2,0,0)).Cells[0].Amount == 0, "rollback removes new spilled edits");
+            store.Save();
+        }
+        using var reopened = new TerrainStore(path);
+        Require(reopened.Read(old).Cells[0].Amount == 0 && reopened.Read(fresh).Cells[0].Amount == 123,
+            "save flushes resident deletions and values");
     }
 
     private static void Storage(string path) {
