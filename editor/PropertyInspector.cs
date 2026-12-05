@@ -46,7 +46,11 @@ internal sealed class PropertyInspector : ScrollViewer {
         foreach (var (name, definition) in PropertyRegistry.For(instance)) {
             if (definition is PropertyRegistry.ResourcePathProperty && instance is Resource resource && scenePath != null) {
                 AddText(name, () => FileManager.ResourcePathForScene(scenePath, resource),
-                    text => FileManager.EditResourcePath(scenePath, resource, text), instance);
+                    text => {
+                        string path = text.Length == 0 ? "" : Path.GetFullPath(text, Path.GetDirectoryName(Path.GetFullPath(scenePath))!);
+                        if (path.Length != 0 && !File.Exists(path)) throw new InvalidDataException("The referenced file does not exist.");
+                        FileManager.EditResourcePath(scenePath, resource, text);
+                    }, instance);
                 continue;
             }
             if (definition is PropertyRegistry.ReferenceProperty reference) {

@@ -438,7 +438,15 @@ internal sealed class ExplorerEntry : INotifyPropertyChanged {
     public string Name => Instance.Name;
     public string ClassName => Instance.GetType().Name;
     public string ClassLabel => Name == ClassName ? "" : ClassName;
-    public bool IsExpanded { get; set; }
+    private bool isExpanded;
+    public bool IsExpanded {
+        get => isExpanded;
+        set {
+            if (isExpanded == value) return;
+            isExpanded = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsExpanded)));
+        }
+    }
     public ObservableCollection<ExplorerEntry> Children { get; } = new();
     public event PropertyChangedEventHandler? PropertyChanged;
 

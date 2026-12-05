@@ -266,6 +266,11 @@ internal sealed class FileManager : InterService {
         ancestors.Remove(node);
     }
 
+    internal static Type[] CreatableInstanceTypes() => typeof(Instance).Assembly.GetTypes()
+        .Where(type => !type.IsAbstract && typeof(Instance).IsAssignableFrom(type)
+            && !typeof(Service).IsAssignableFrom(type) && type.GetConstructors(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic).Any(ctor => ctor.GetParameters().Length == 0 && (ctor.IsPublic || ctor.IsAssembly)))
+        .OrderBy(type => type.Name, StringComparer.Ordinal).ToArray();
+
     private static Instance CreateInstance(string name, YamlNode node) => name switch {
         nameof(Instance) => new Instance(),
         nameof(Workspace) => new Workspace(),
@@ -287,7 +292,9 @@ internal sealed class FileManager : InterService {
         nameof(Humanoid) => new Humanoid(),
         nameof(Camera) => new Camera(),
         nameof(User) => new User(null),
-        _ => throw Error(node, $"Unknown ClassName '{name}'.")
+        _ => CreatableInstanceTypes().FirstOrDefault(type => type.Name == name) is { } type
+            ? (Instance)Activator.CreateInstance(type, nonPublic: true)!
+            : throw Error(node, $"Unknown ClassName '{name}'.")
     };
 
     private static (Instance Target, string Path) ResolveReference(Application root, string property, YamlNode value) {

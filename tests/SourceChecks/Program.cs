@@ -54,6 +54,20 @@ try {
     var goodSource = (Source)workspace.Children["SpawnCube"];
     string sampleScript = Path.Combine(sampleDirectory, "SpawnCube.cs");
     Check(goodSource.FilePath == sampleScript, "Resolve FilePath relative to the scene.");
+    var creatable = FileManager.CreatableInstanceTypes();
+    foreach (var required in new[] { typeof(Cube), typeof(Model), typeof(PointLight), typeof(SpotLight), typeof(SmoothTerrain) }) {
+        Check(creatable.Contains(required), $"Editor can create {required.Name}.");
+    }
+    Check(creatable.All(type => !type.IsAbstract && !typeof(Service).IsAssignableFrom(type)), "Editor excludes abstract and service types.");
+    Check(creatable.Any(type => type.Name.Contains("spot", StringComparison.OrdinalIgnoreCase) && type == typeof(SpotLight)), "Search finds SpotLight.");
+    Check(creatable.Any(type => type.Name.Contains("smooth", StringComparison.OrdinalIgnoreCase) && type == typeof(SmoothTerrain)), "Search finds SmoothTerrain.");
+    var editorModel = (Instance)Activator.CreateInstance(creatable.Single(type => type == typeof(Model)), nonPublic: true)!;
+    editorModel.Name = "EditorModel";
+    editorModel.Parent = workspace;
+    var editorLight = (Instance)Activator.CreateInstance(creatable.Single(type => type == typeof(PointLight)), nonPublic: true)!;
+    editorLight.Name = "EditorLight";
+    editorLight.Parent = editorModel;
+    Check(editorLight.Parent == editorModel && editorModel.Children.ContainsKey("EditorLight"), "Editor-created instance can be parented under Model.");
     var resource = new Resource { Name = "Resource", FilePath = sampleScript, Parent = workspace };
 
     string saveDirectory = Directory.CreateDirectory(Path.Combine(temporaryDirectory, "save-as")).FullName;
@@ -62,6 +76,7 @@ try {
     Check(File.ReadAllText(savePath).Contains("../scene/SpawnCube.cs"), "Save As writes a rebased relative path.");
     var moved = fileManager.Load(savePath);
     var movedWorkspace = (Workspace)moved.Children["Workspace"];
+    Check(movedWorkspace.Children["EditorModel"].Children["EditorLight"] is PointLight, "Editor-created hierarchy survives Save As.");
     Check(((Resource)movedWorkspace.Children[resource.Name]).FilePath == sampleScript, "Resource survives Save As.");
     Check(((Source)movedWorkspace.Children[goodSource.Name]).FilePath == sampleScript, "Source survives Save As.");
     FileManager.EditResourcePath(savePath, (Resource)movedWorkspace.Children[resource.Name], "../scene/SpawnCube.cs");

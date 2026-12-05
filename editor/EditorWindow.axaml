@@ -151,7 +151,11 @@
 
       <Grid x:Name="ExplorerPane" Grid.Column="2" RowDefinitions="29,*,5,*" ClipToBounds="True">
         <Border BorderBrush="{DynamicResource Navy}" BorderThickness="0,0,0,1" Padding="10,0">
-          <TextBlock Text="Explorer" VerticalAlignment="Center" FontWeight="SemiBold" />
+          <Grid ColumnDefinitions="*,Auto,Auto">
+            <TextBlock Text="Explorer" VerticalAlignment="Center" FontWeight="SemiBold" />
+            <Button Grid.Column="1" Content="Assets" Click="AssetsClicked" Padding="6,0" MinHeight="24" />
+            <Button Grid.Column="2" Content="+" Click="AddInstanceClicked" Padding="6,0" MinHeight="24" ToolTip.Tip="Add instance" />
+          </Grid>
         </Border>
         <TreeView x:Name="Explorer" Grid.Row="1" Padding="4" Background="{DynamicResource Gray}"
                   SelectionMode="Single" SelectionChanged="ExplorerSelectionChanged">
