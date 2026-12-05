@@ -73,7 +73,12 @@ internal sealed class PropertyInspector : ScrollViewer {
                 AddRow(name, checkbox);
                 continue;
             }
-            AddText(name, () => Display(definition.Write(instance)), text => {
+            if (instance is GuiText && name == nameof(GuiText.Text)) {
+                AddText(name, () => ((GuiText)instance).Text,
+                    text => FileManager.EditProperty(root, instance, name, definition,
+                        new YamlScalarNode(text) { Style = ScalarStyle.DoubleQuoted }), instance);
+                continue;
+            }            AddText(name, () => Display(definition.Write(instance)), text => {
                 string input = definition.Write(instance) is YamlSequenceNode && !text.TrimStart().StartsWith('[')
                     ? $"[{text}]" : text;
                 var yaml = new YamlStream();

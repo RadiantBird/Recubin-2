@@ -31,6 +31,8 @@
     <InternalsVisibleTo Include="Recubin.Editor" />
   </ItemGroup>
   <ItemGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">
+    <BgfxShader Include="shaders/vs_gui.sc" Type="vertex" Platform="windows" Profile="s_5_0" Out="$(OutDir)shaders/d3d12/vs_gui.bin" TargetPath="shaders/d3d12/vs_gui.bin" />
+    <BgfxShader Include="shaders/fs_gui.sc" Type="fragment" Platform="windows" Profile="s_5_0" Out="$(OutDir)shaders/d3d12/fs_gui.bin" TargetPath="shaders/d3d12/fs_gui.bin" />
     <BgfxShader Include="shaders/vs_cube.sc" Type="vertex" Platform="windows" Profile="s_5_0" Out="$(OutDir)shaders/d3d12/vs_cube.bin" TargetPath="shaders/d3d12/vs_cube.bin" />
     <BgfxShader Include="shaders/vs_terrain.sc" Type="vertex" Platform="windows" Profile="s_5_0" Out="$(OutDir)shaders/d3d12/vs_terrain.bin" TargetPath="shaders/d3d12/vs_terrain.bin" />
     <BgfxShader Include="shaders/vs_shadow.sc" Type="vertex" Platform="windows" Profile="s_5_0" Out="$(OutDir)shaders/d3d12/vs_shadow.bin" TargetPath="shaders/d3d12/vs_shadow.bin" />
@@ -38,6 +40,8 @@
     <BgfxShader Include="shaders/fs_shadow.sc" Type="fragment" Platform="windows" Profile="s_5_0" Out="$(OutDir)shaders/d3d12/fs_shadow.bin" TargetPath="shaders/d3d12/fs_shadow.bin" />
   </ItemGroup>
   <ItemGroup>
+    <BgfxShader Include="shaders/vs_gui.sc" Type="vertex" Platform="linux" Profile="330" Out="$(OutDir)shaders/opengl/vs_gui.bin" TargetPath="shaders/opengl/vs_gui.bin" />
+    <BgfxShader Include="shaders/fs_gui.sc" Type="fragment" Platform="linux" Profile="330" Out="$(OutDir)shaders/opengl/fs_gui.bin" TargetPath="shaders/opengl/fs_gui.bin" />
     <BgfxShader Include="shaders/vs_cube.sc" Type="vertex" Platform="linux" Profile="330" Out="$(OutDir)shaders/opengl/vs_cube.bin" TargetPath="shaders/opengl/vs_cube.bin" />
     <BgfxShader Include="shaders/vs_terrain.sc" Type="vertex" Platform="linux" Profile="330" Out="$(OutDir)shaders/opengl/vs_terrain.bin" TargetPath="shaders/opengl/vs_terrain.bin" />
     <BgfxShader Include="shaders/vs_shadow.sc" Type="vertex" Platform="linux" Profile="330" Out="$(OutDir)shaders/opengl/vs_shadow.bin" TargetPath="shaders/opengl/vs_shadow.bin" />

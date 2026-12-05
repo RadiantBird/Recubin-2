@@ -167,16 +167,29 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
         Graphics.SetViewMode(SceneView, ViewMode.Sequential);
         InitializeLighting(shaderBackend);
         InitializeTerrain(shaderBackend);
+        InitializeGui(shaderBackend);
     }
 
-    internal bool pollEvents(ApplicationInput input) {
+    internal bool pollEvents(ApplicationInput input, GuiInput? guiInput = null) {
         input.BeginFrame();
         uint windowId = SDL.GetWindowID(window);
         while (SDL.PollEvent(out SDL.Event evt)) {
             if (evt.Type == (uint)SDL.EventType.Quit || evt.Type == (uint)SDL.EventType.WindowCloseRequested) {
                 return false;
             }
+            bool wasLeftDown = input.IsMouseButtonDown(MouseButton.Left);
             input.Process(evt, windowId);
+            if (guiInput != null) {
+                if (evt.Type == (uint)SDL.EventType.WindowFocusLost && evt.Window.WindowID == windowId) {
+                    guiInput.Cancel();
+                } else if (evt.Button.WindowID == windowId && evt.Button.Button == 1 &&
+                    (evt.Type == (uint)SDL.EventType.MouseButtonDown || evt.Type == (uint)SDL.EventType.MouseButtonUp) &&
+                    wasLeftDown != input.IsMouseButtonDown(MouseButton.Left) &&
+                    SDL.GetWindowSize(window, out int logicalWidth, out int logicalHeight) && logicalWidth > 0 && logicalHeight > 0) {
+                    guiInput.PointerButton(input.IsMouseButtonDown(MouseButton.Left), input.MousePosition,
+                        new Vector2(logicalWidth, logicalHeight));
+                }
+            }
         }
         if (!SDL.GetWindowSizeInPixels(window, out int width, out int height)) {
             throw new InvalidOperationException($"Could not get the window size: {SDL.GetError()}");
@@ -200,6 +213,7 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
     public void draw() {
         if (!drawable) return;
         DrawScene((ushort)swapChain.Width, (ushort)swapChain.Height, preserveAlpha: false);
+        DrawGui((ushort)swapChain.Width, (ushort)swapChain.Height);
         Graphics.Frame(0);
     }
 
@@ -282,6 +296,7 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
     public void shutdown() {
         try {
             if (bgfxInitialized) {
+                ReleaseGui();
                 ReleaseEditorTarget();
                 FreeTerrain();
                 ReleaseLighting();

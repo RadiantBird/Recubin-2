@@ -18,6 +18,7 @@ internal unsafe partial class RenderEngine {
         workspace = scene;
         Camera = camera;
         cacheDirty = true;
+        ResetGuiScene();
     }
 
     internal void InitializeViewport(IntPtr externalContext = default) {
@@ -48,6 +49,7 @@ internal unsafe partial class RenderEngine {
     internal void RenderToSharedTexture(nuint texture, int width, int height) {
         PrepareEditorTarget(width, height, texture);
         DrawScene(targetWidth, targetHeight, preserveAlpha: true);
+        DrawGui(targetWidth, targetHeight);
         Graphics.Frame(0);
     }
 
@@ -56,13 +58,14 @@ internal unsafe partial class RenderEngine {
         PrepareEditorTarget(width, height, 0);
         pendingPixels = GC.AllocateUninitializedArray<byte>(checked(width * height * 4), pinned: true);
         DrawScene(targetWidth, targetHeight, preserveAlpha: true);
+        DrawGui(targetWidth, targetHeight);
 
         var source = new TextureRegion {
             Handle = editorColor, Width = targetWidth, Height = targetHeight, Depth = 1
         };
         var destination = source;
         destination.Handle = readback;
-        Graphics.Blit(SceneView + 1, &destination, &source);
+        Graphics.Blit(GuiView + 1, &destination, &source);
         fixed (byte* pixels = pendingPixels) {
             readyFrame = Graphics.ReadTexture(&destination, pixels);
         }
@@ -106,6 +109,7 @@ internal unsafe partial class RenderEngine {
         }
         editorColor = attachments[0];
         Graphics.SetViewFrameBuffer(SceneView, editorTarget);
+        Graphics.SetViewFrameBuffer(GuiView, editorTarget);
 
         if (texture == 0) {
             readback = Graphics.CreateTexture2d(targetWidth, targetHeight, false, 1, format,
@@ -117,6 +121,7 @@ internal unsafe partial class RenderEngine {
     private void ReleaseEditorTarget() {
         if (editorTarget.Valid) {
             Graphics.SetViewFrameBuffer(SceneView, new FrameBufferHandle(ushort.MaxValue));
+            Graphics.SetViewFrameBuffer(GuiView, new FrameBufferHandle(ushort.MaxValue));
             Graphics.DestroyFrameBuffer(editorTarget);
             editorTarget = new FrameBufferHandle(ushort.MaxValue);
         }

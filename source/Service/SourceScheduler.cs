@@ -67,6 +67,7 @@ internal sealed class SourceExecution : SynchronizationContext {
     private readonly ConcurrentQueue<(SendOrPostCallback Callback, object? State)> posted = new();
     private readonly List<Task> tasks = new();
     private readonly List<SleepRequest> sleeps = new();
+    private readonly HashSet<TextButton> buttons = new();
     private readonly CancellationTokenSource cancellation = new();
     private readonly CancellationTokenRegistration shutdown;
     private readonly object stopLock = new();
@@ -114,6 +115,9 @@ internal sealed class SourceExecution : SynchronizationContext {
         }
     }
 
+    internal void TrackButton(TextButton button) => buttons.Add(button);
+    internal void UntrackButton(TextButton button) => buttons.Remove(button);
+
     internal void StartTask(Func<Task> operation) {
         Token.ThrowIfCancellationRequested();
         tasks.Add(operation() ?? throw new InvalidOperationException("A Source task must return a Task."));
@@ -156,8 +160,12 @@ internal sealed class SourceExecution : SynchronizationContext {
             if (task.Exception is { } error) source.Report(path, error.ToString());
             return task.IsCompleted;
         });
-        if (cancellation.IsCancellationRequested) input.Unsubscribe(this);
-        if (tasks.Count != 0 || input.HasSubscriptions(this)) return false;
+        if (cancellation.IsCancellationRequested) {
+            input.Unsubscribe(this);
+            foreach (var button in buttons) button.RemoveHandlers(this);
+            buttons.Clear();
+        }
+        if (tasks.Count != 0 || input.HasSubscriptions(this) || buttons.Count != 0) return false;
 
         lock (stopLock) {
             if (stopping is { IsCompleted: false }) return false;

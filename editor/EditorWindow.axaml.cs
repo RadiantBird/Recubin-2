@@ -34,6 +34,16 @@ internal sealed partial class EditorWindow : Window {
         Explorer.ItemsSource = roots;
         Viewport.ForceCpu = forceCpu;
         Viewport.StatusChanged += text => ViewportStatus.Text = text;
+        Viewport.GuiSelected += selected => {
+            ExplorerEntry? Find(ExplorerEntry entry) {
+                if (entry.Instance == selected) return entry;
+                foreach (var child in entry.Children) {
+                    if (Find(child) is { } found) { entry.IsExpanded = true; return found; }
+                }
+                return null;
+            }
+            if (roots.Count != 0 && Find(roots[0]) is { } entry) Explorer.SelectedItem = entry;
+        };
         Viewport.TransformCommitted += () => {
             SetDirty(true);
             Properties.RefreshValues();
@@ -310,6 +320,7 @@ internal sealed partial class EditorWindow : Window {
     private void ExplorerSelectionChanged(object? sender, SelectionChangedEventArgs e) {
         var entry = Explorer.SelectedItem as ExplorerEntry;
         Viewport.SetGizmoTarget(entry?.Instance as Spatial);
+        Viewport.SetGuiTarget(entry?.Instance as GuiObject);
         Properties.ShowInstance(scene, entry?.Instance, scenePath);
         if (entry != null) SetStatus($"{entry.Name}  ·  {entry.ClassName}");
     }

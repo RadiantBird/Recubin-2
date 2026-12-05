@@ -88,7 +88,7 @@
 
 - `dotnet run -- scene.rcbn` でシーンを起動する。引数なしではデモを起動する。起動するシーンには `Application` 直下に一つの `Workspace` が必要。操作には直下の最初の `User` を使い、カメラはその `Camera` 参照、直下の最初の `Camera`、既定カメラの順に選ぶ。
 - UTF-8 の単一 YAML 文書に `recubin.type: scene`、`recubin.version: 2`、`Application` を指定する。 `Children` の各項目は `ClassName` と任意の `Name`、`Properties`、`Children` を持つ。名前を省略するとクラス名を使う。ルートの `Properties` は空または省略とする。
-- 読み込み対象は Instance、Workspace、Folder、Resource、Source、Spatial、Model、BaseCube、Cube、MeshCube、Illusion、Humanoid、Camera、User、および「照明と天球」に記載の 5 クラス。既存クラスで読み込める値は Workspace の Gravity、Spatial の Position と Rotation、BaseCube の Size・Color・Transparency・Anchored・CanCollide・CanTouch、Cube の Shape、Camera の Mode・MoveSpeed・RotationSpeed・LocalRotationOption、User の UpVector。省略時はクラスの既定値を使う。
+- 読み込み対象は Instance、Workspace、Folder、Resource、Source、Spatial、Model、BaseCube、Cube、MeshCube、Illusion、Humanoid、Camera、User、ScreenGui、Frame、TextLabel、TextButton、および「照明と天球」に記載の 5 クラス。既存クラスで読み込める値は Workspace の Gravity、Spatial の Position と Rotation、BaseCube の Size・Color・Transparency・Anchored・CanCollide・CanTouch、Cube の Shape、Camera の Mode・MoveSpeed・RotationSpeed・LocalRotationOption、User の UpVector。省略時はクラスの既定値を使う。
 - 位置・重力・サイズ・上方向は `[x, y, z]`、色は `[r, g, b]`、回転はクォータニオン `[x, y, z, w]`、LocalRotationOption は真偽値の `[x, y, z]` で指定する。位置と回転はローカル変換として合成する。Model の中心は既存の規則で更新され、子のワールド変換は保たれる。
 - Model の PrimaryCube と User の Camera・Character は、`/Workspace/Character/Root` のように Application 直下から名前をたどる。名前中の `~` と `/` はそれぞれ `~0` と `~1` で表す。参照は全インスタンスの構築後に解決し、省略または `null` で未設定にできる。旧バージョン、同じ親の下の同名、未対応クラス・プロパティ、無効な参照などは読み込みエラーとする。
 - 内部サービスの FileManager が読み込みと Windows のファイル選択を担当する。選択をキャンセルした場合は空文字列を返す。保存は同じ `.rcbn` v2 形式でファイルに書き出す。
@@ -129,6 +129,13 @@ Application:
 - `MousePosition` はウィンドウ内の SDL 論理座標で右・下が正。`MouseDelta` と `MouseWheelDelta` は各フレームの累積量で、次の入力処理の開始時にゼロへ戻る。ホイールの向きは SDL の通常方向に揃える。
 - 入力コールバックが例外を投げても、同じイベントの後続コールバックは実行される。購読中は Source が有効であり、Source 停止時に購読を解除する。コールバックが開始した `app.Sleep()` は次フレームに再開する。
 
+## ゲーム内 GUI
+
+- ScreenGui は画面を基準にし、Enabled で子孫の表示と操作を切り替える。Frame、TextLabel、TextButton は GuiObject で、Position と Size は直近の GUI 親または画面の幅・高さに対する比率 [x, y]。Visible は子孫にも適用される。Folder などを挟んでも親 GUI の矩形を使い、ScreenGui を持たない要素は描画しない。
+- BackgroundColor、BackgroundTransparency、Visible を編集できる。文字要素は Text、TextColor、TextSize を持ち、文字サイズは高さ 720 ピクセルを基準に画面の高さに比例する。表示・入力順序は Instance ツリーの順で、後の要素が前面となる。背景と文字は bgfx で 3D シーンに重ねる。日本語対応のシステムフォントが見つかれば使用し、見つからない場合は ImGui の組み込みフォントを使用する。
+- TextButton.Clicked は左ボタンを最前面の同じボタン上で押して離したときに発火する。フォーカス喪失は押下をキャンセルする。Source からの購読は Source を有効に保ち、停止時に解除する。入力座標は SDL の論理座標とし、描画は実ピクセルに合わせる。
+- エディターでは Explorer から GUI を追加・選択でき、Viewport 上でも選択できる。選択した GUI の枠内をドラッグして移動し、8 個のハンドルでサイズ変更する。画面と他の表示中 GUI の端・中心へ 6 論理ピクセル以内でスナップし、ガイドを表示する。Esc、フォーカス喪失、キャプチャ喪失、ビューポートのサイズ変更でドラッグを取り消す。Properties の編集と .rcbn の保存・再読み込みに対応する。
+- examples/gui/GuiDemo.rcbn はパネル、文字、ボタンを配置し、Source のクリックイベントで表示を更新する。自動確認は dotnet run --project tests/SourceChecks/Recubin.SourceChecks.csproj -- --gui、同じコマンドの --gui-render、および dotnet run --project tests/GuiEditorChecks/Recubin.GuiEditorChecks.csproj で実行する。--gui-render は GPU のオフスクリーン描画を必要とする。
 ## Watchman
 
 - エンジンは Source を開始する前に独立した .NET 実行ファイル Watchman を起動する。ゲームスレッドは再生の進行に合わせ、標準入力パイプへ250 ms 以上の間隔で Heartbeat を送る。Watchman は 7 秒途絶えると対象のエンジンプロセスを強制終了し、診断を標準エラーへ出す。正常終了や監視先の消滅では Watchman も終了する。エディターとエンジンは別プロセスで動く。

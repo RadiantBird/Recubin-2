@@ -14,6 +14,8 @@ namespace Recubin.Editor;
 internal sealed class SceneViewport : Grid, IDisposable {
     private readonly Image image = new() { Stretch = Stretch.Uniform };
     private readonly GizmoOverlay gizmo = new() { IsHitTestVisible = false, ClipToBounds = true };
+    private readonly GuiOverlay gui = new() { IsHitTestVisible = false, ClipToBounds = true };
+    private IPointer? guiPointer;
     private IPointer? gizmoPointer;
     private readonly TextBlock message = new() {
         Text = "Open a .rcbn scene to preview it.",
@@ -42,6 +44,7 @@ internal sealed class SceneViewport : Grid, IDisposable {
     internal bool ForceCpu { get; set; }
     internal event Action<string>? StatusChanged;
     internal event Action? TransformCommitted;
+    internal event Action<GuiObject>? GuiSelected;
 
     public SceneViewport() {
         Focusable = true;
@@ -49,6 +52,7 @@ internal sealed class SceneViewport : Grid, IDisposable {
         Children.Add(image);
         Children.Add(message);
         Children.Add(gizmo);
+        Children.Add(gui);
         timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
         timer.Tick += (_, _) => UpdateFrame();
         inputTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
@@ -63,6 +67,7 @@ internal sealed class SceneViewport : Grid, IDisposable {
         SetGizmoTarget(null);
         ClearInput();
         workspace = scene;
+        gui.SetScene(scene?.Parent ?? scene);
         cameraUser = user;
         camera = user.Camera;
         gizmo.Camera = scene != null ? camera : null;
@@ -129,6 +134,8 @@ internal sealed class SceneViewport : Grid, IDisposable {
         gizmo.ClearHover();
     }
 
+    internal void SetGuiTarget(GuiObject? target) => gui.SetTarget(target);
+
     internal void SetGizmoSettings(GizmoSettings settings) {
         if (gizmo.Settings == settings) return;
         CancelGizmo();
@@ -140,6 +147,20 @@ internal sealed class SceneViewport : Grid, IDisposable {
         base.OnPointerPressed(e);
         if (!active || workspace == null) return;
         Focus();
+        if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) {
+            var point = e.GetPosition(this);
+            if (!gui.Begin(point, handlesOnly: true) && gui.Hit(point) is { } hit) {
+                if (hit != gui.Target) GuiSelected?.Invoke(hit);
+                gui.Begin(point);
+            }
+            if (gui.IsDragging) {
+                ClearInput();
+                guiPointer = e.Pointer;
+                e.Pointer.Capture(this);
+                e.Handled = true;
+                return;
+            }
+        }
         if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed && gizmo.Begin(e.GetPosition(this))) {
             ClearInput();
             gizmoPointer = e.Pointer;
@@ -150,7 +171,10 @@ internal sealed class SceneViewport : Grid, IDisposable {
 
     protected override void OnPointerMoved(PointerEventArgs e) {
         base.OnPointerMoved(e);
-        if (gizmoPointer == e.Pointer) {
+        if (guiPointer == e.Pointer) {
+            if (gui.UpdateDrag(e.GetPosition(this))) RequestFrame();
+            e.Handled = true;
+        } else if (gizmoPointer == e.Pointer) {
             if (gizmo.UpdateDrag(e.GetPosition(this))) RequestFrame();
             e.Handled = true;
         } else {
@@ -165,6 +189,14 @@ internal sealed class SceneViewport : Grid, IDisposable {
 
     protected override void OnPointerReleased(PointerReleasedEventArgs e) {
         base.OnPointerReleased(e);
+        if (guiPointer == e.Pointer && e.InitialPressMouseButton == Avalonia.Input.MouseButton.Left) {
+            gui.UpdateDrag(e.GetPosition(this));
+            bool guiChanged = gui.HasChanges;
+            FinishGui(cancel: false);
+            if (guiChanged) TransformCommitted?.Invoke();
+            e.Handled = true;
+            return;
+        }
         if (gizmoPointer != e.Pointer || e.InitialPressMouseButton != Avalonia.Input.MouseButton.Left) return;
         gizmo.UpdateDrag(e.GetPosition(this));
         bool changed = gizmo.HasTransformChange;
@@ -175,10 +207,22 @@ internal sealed class SceneViewport : Grid, IDisposable {
 
     protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e) {
         base.OnPointerCaptureLost(e);
-        if (gizmoPointer == e.Pointer) CancelGizmo();
+        if (gizmoPointer == e.Pointer || guiPointer == e.Pointer) CancelGizmo();
     }
 
-    internal void CancelGizmo() => FinishGizmo(cancel: true);
+    internal void CancelGizmo() {
+        FinishGui(cancel: true);
+        FinishGizmo(cancel: true);
+    }
+
+    private void FinishGui(bool cancel) {
+        if (!gui.IsDragging) return;
+        gui.End(cancel);
+        var pointer = guiPointer;
+        guiPointer = null;
+        if (pointer?.Captured == this) pointer.Capture(null);
+        RequestFrame();
+    }
 
     private void FinishGizmo(bool cancel) {
         if (!gizmo.End(cancel)) return;
@@ -190,7 +234,7 @@ internal sealed class SceneViewport : Grid, IDisposable {
 
     protected override void OnKeyDown(KeyEventArgs e) {
         base.OnKeyDown(e);
-        if (gizmo.IsDragging) {
+        if (gizmo.IsDragging || gui.IsDragging) {
             if (e.Key == Avalonia.Input.Key.Escape) CancelGizmo();
             e.Handled = true;
             return;
@@ -249,6 +293,7 @@ internal sealed class SceneViewport : Grid, IDisposable {
     }
 
     internal void RequestFrame() {
+        gui.InvalidateVisual();
         if (d3d == null) gizmo.InvalidateVisual();
         if (workspace == null) return;
         needsFrame = true;
@@ -381,5 +426,6 @@ internal sealed class SceneViewport : Grid, IDisposable {
         cameraUser = null;
         workspace = null;
         StopRendering();
+        gui.Dispose();
     }
 }

@@ -31,6 +31,14 @@ if (args is ["--write-terrain-fixtures", var directory]) {
     TerrainChecks.WriteFixtures(Path.GetFullPath(directory));
     return 0;
 }
+if (args is ["--gui-render"]) {
+    GuiChecks.Render();
+    return 0;
+}
+if (args is ["--gui"]) {
+    GuiChecks.Run();
+    return 0;
+}
 if (args is ["--watchman"]) {
     WatchmanChecks.Run();
     return 0;

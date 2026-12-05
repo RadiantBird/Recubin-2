@@ -26,6 +26,7 @@ internal static class Program {
                 cancellationToken.ThrowIfCancellationRequested();
                 using var physics = new PhysicsEngine(workspace);
                 using var renderer = new RenderEngine(workspace, camera);
+                using var guiInput = new GuiInput(scene);
                 renderer.init(vsync: false);
                 if (SDL.GetMouseFocus() == renderer.Window) {
                     SDL.GetMouseState(out float x, out float y);
@@ -45,7 +46,7 @@ internal static class Program {
                         // Bound catch-up when the machine cannot sustain the requested rate.
                         nextUpdate = Math.Max(nextUpdate + updateInterval, now - 0.1);
                         scene.Scheduler.BeginFrame();
-                        if (!renderer.pollEvents(scene.Input)) break;
+                        if (!renderer.pollEvents(scene.Input, guiInput)) break;
                         scene.Scheduler.Resume();
                         user.UpdateCharacter(physics);
                         physics.Update(PhysicsEngine.StepDuration);

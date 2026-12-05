@@ -16,6 +16,16 @@ internal static class PropertyRegistry {
     private static readonly Dictionary<(Type, string), Property> properties = new();
 
     static PropertyRegistry() {
+        RegisterValue<ScreenGui>(nameof(ScreenGui.Enabled), (x, v, n) => x.Enabled = ReadBool(v, n), x => Bool(x.Enabled));
+        RegisterValue<GuiObject>(nameof(GuiObject.Position), (x, v, n) => x.Position = ReadVector2(v, n), x => Components(x.Position.X, x.Position.Y));
+        RegisterValue<GuiObject>(nameof(GuiObject.Size), (x, v, n) => x.Size = ReadVector2(v, n), x => Components(x.Size.X, x.Size.Y));
+        RegisterValue<GuiObject>(nameof(GuiObject.BackgroundColor), (x, v, n) => x.BackgroundColor = ReadColor(v, n), x => WriteColor(x.BackgroundColor));
+        RegisterValue<GuiObject>(nameof(GuiObject.BackgroundTransparency), (x, v, n) => x.BackgroundTransparency = ReadNumber(v, n), x => Number(x.BackgroundTransparency));
+        RegisterValue<GuiObject>(nameof(GuiObject.Visible), (x, v, n) => x.Visible = ReadBool(v, n), x => Bool(x.Visible));
+        RegisterValue<GuiText>(nameof(GuiText.Text), (x, v, n) => x.Text = v is YamlScalarNode scalar ? scalar.Value ?? "" : throw Error(v, $"{n} must be a scalar."), x => new YamlScalarNode(x.Text) { Style = YamlDotNet.Core.ScalarStyle.DoubleQuoted });
+        RegisterValue<GuiText>(nameof(GuiText.TextColor), (x, v, n) => x.TextColor = ReadColor(v, n), x => WriteColor(x.TextColor));
+        RegisterValue<GuiText>(nameof(GuiText.TextSize), (x, v, n) => x.TextSize = ReadNumber(v, n), x => Number(x.TextSize));
+
         properties.Add((typeof(Resource), nameof(Resource.FilePath)), new ResourcePathProperty());
         RegisterValue<SmoothTerrain>(nameof(SmoothTerrain.Origin), (terrain,value,name) =>
             terrain.Origin = ReadVector(value,name), terrain => Vector(terrain.Origin));
@@ -102,6 +112,11 @@ internal static class PropertyRegistry {
         RegisterValue<T>(nameof(LightSource.Brightness), (x, v, n) => source(x).Brightness = ReadNumber(v, n), x => Number(source(x).Brightness));
         RegisterValue<T>(nameof(LightSource.Enabled), (x, v, n) => source(x).Enabled = ReadBool(v, n), x => Bool(source(x).Enabled));
         RegisterValue<T>(nameof(LightSource.CastShadows), (x, v, n) => source(x).CastShadows = ReadBool(v, n), x => Bool(source(x).CastShadows));
+    }
+
+    private static Vector2 ReadVector2(YamlNode value, string name) {
+        var components = ReadComponents(value, name, 2);
+        return new Vector2(ReadNumber(components[0], name), ReadNumber(components[1], name));
     }
 
     private static Color3 ReadColor(YamlNode value, string name) {
