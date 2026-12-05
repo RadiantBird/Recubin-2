@@ -62,7 +62,7 @@ internal unsafe partial class RenderEngine {
         };
         var destination = source;
         destination.Handle = readback;
-        Graphics.Blit(1, &destination, &source);
+        Graphics.Blit(SceneView + 1, &destination, &source);
         fixed (byte* pixels = pendingPixels) {
             readyFrame = Graphics.ReadTexture(&destination, pixels);
         }
@@ -105,7 +105,7 @@ internal unsafe partial class RenderEngine {
             throw new InvalidOperationException("Could not create the viewport framebuffer.");
         }
         editorColor = attachments[0];
-        Graphics.SetViewFrameBuffer(0, editorTarget);
+        Graphics.SetViewFrameBuffer(SceneView, editorTarget);
 
         if (texture == 0) {
             readback = Graphics.CreateTexture2d(targetWidth, targetHeight, false, 1, format,
@@ -116,7 +116,7 @@ internal unsafe partial class RenderEngine {
 
     private void ReleaseEditorTarget() {
         if (editorTarget.Valid) {
-            Graphics.SetViewFrameBuffer(0, new FrameBufferHandle(ushort.MaxValue));
+            Graphics.SetViewFrameBuffer(SceneView, new FrameBufferHandle(ushort.MaxValue));
             Graphics.DestroyFrameBuffer(editorTarget);
             editorTarget = new FrameBufferHandle(ushort.MaxValue);
         }

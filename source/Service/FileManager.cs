@@ -91,6 +91,7 @@ internal sealed class FileManager : InterService {
         }
         var values = new YamlMappingNode();
         foreach (var (name, definition) in PropertyRegistry.For(owner)) {
+            if (definition is PropertyRegistry.ValueProperty { Persist: false }) continue;
             if (definition is PropertyRegistry.ReferenceProperty reference) {
                 if (reference.Target(owner) is { } target) values.Add(name, ReferencePath(root, target));
             } else if (definition is PropertyRegistry.ResourcePathProperty) {
@@ -268,6 +269,11 @@ internal sealed class FileManager : InterService {
     private static Instance CreateInstance(string name, YamlNode node) => name switch {
         nameof(Instance) => new Instance(),
         nameof(Workspace) => new Workspace(),
+        nameof(Lighting) => new Lighting(),
+        nameof(PointLight) => new PointLight(),
+        nameof(SpotLight) => new SpotLight(),
+        nameof(DirectionalLight) => new DirectionalLight(),
+        nameof(Planet) => new Planet(),
         nameof(Folder) => new Folder(),
         nameof(Resource) => new Resource(),
         nameof(Source) => new Source(),

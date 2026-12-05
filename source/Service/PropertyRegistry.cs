@@ -6,7 +6,7 @@ namespace Recubin;
 
 internal static class PropertyRegistry {
     internal abstract record Property(Func<Instance, YamlNode> Write);
-    internal sealed record ValueProperty(Action<Instance, YamlNode> Apply, Func<Instance, YamlNode> ReadValue) : Property(ReadValue);
+    internal sealed record ValueProperty(Action<Instance, YamlNode> Apply, Func<Instance, YamlNode> ReadValue, bool Persist = true) : Property(ReadValue);
     internal sealed record ResourcePathProperty()
         : Property(owner => new YamlScalarNode(((Resource)owner).FilePath) { Style = YamlDotNet.Core.ScalarStyle.DoubleQuoted });
     internal sealed record TransformProperty(Func<CFrame, YamlNode, CFrame> Read, Func<Instance, YamlNode> ReadValue) : Property(ReadValue);
@@ -25,6 +25,37 @@ internal static class PropertyRegistry {
             return local;
         }, node => Vector(((Spatial)node).Position)));
         properties.Add((typeof(Spatial), "Rotation"), new TransformProperty(ReadRotation, node => { var q = ((Spatial)node).CFrame.Rotation; return Components(q.X, q.Y, q.Z, q.W); }));
+
+        RegisterValue<Lighting>(nameof(Lighting.AmbientColor), (x, v, n) => x.AmbientColor = ReadColor(v, n), x => WriteColor(x.AmbientColor));
+        RegisterValue<Lighting>(nameof(Lighting.AmbientBrightness), (x, v, n) => x.AmbientBrightness = ReadNumber(v, n), x => Number(x.AmbientBrightness));
+        RegisterValue<Lighting>(nameof(Lighting.ShadowsEnabled), (x, v, n) => x.ShadowsEnabled = ReadBool(v, n), x => Bool(x.ShadowsEnabled));
+        RegisterValue<Lighting>(nameof(Lighting.ShadowMapResolution), (x, v, n) => {
+            if (!int.TryParse(ReadText(v, n), System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture, out int resolution) || resolution <= 0) {
+                throw Error(v, $"{n} must be a positive integer.");
+            }
+            x.ShadowMapResolution = resolution;
+        }, x => new YamlScalarNode(x.ShadowMapResolution.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        RegisterValue<Lighting>(nameof(Lighting.ShadowDistance), (x, v, n) => x.ShadowDistance = ReadNumber(v, n), x => Number(x.ShadowDistance));
+        RegisterValue<Lighting>(nameof(Lighting.ShadowBias), (x, v, n) => x.ShadowBias = ReadNumber(v, n), x => Number(x.ShadowBias));
+
+        RegisterLightSource<Light>(light => light.Source, nameof(LightSource.Color));
+        RegisterLightSource<Planet>(planet => planet.Source, "LightColor");
+        RegisterValue<PointLight>(nameof(PointLight.Range), (x, v, n) => x.Range = ReadNumber(v, n), x => Number(x.Range));
+        RegisterValue<SpotLight>(nameof(SpotLight.Range), (x, v, n) => x.Range = ReadNumber(v, n), x => Number(x.Range));
+        RegisterValue<SpotLight>(nameof(SpotLight.ConeAngle), (x, v, n) => x.ConeAngle = ReadNumber(v, n), x => Number(x.ConeAngle));
+        properties.Add((typeof(AimedLight), "CFrameRotation"), properties[(typeof(Spatial), "Rotation")]);
+        RegisterValue<AimedLight>(nameof(AimedLight.Rotation), (x, v, n) => {
+            var angles = ReadComponents(v, n, 2);
+            x.Rotation = new Vector2(ReadNumber(angles[0], n), ReadNumber(angles[1], n));
+        }, x => Components(x.Rotation.X, x.Rotation.Y), persist: false);
+        RegisterValue<AimedLight>(nameof(AimedLight.Direction), (x, v, n) => {
+            Vector3 direction = ReadVector(v, n);
+            if (direction == Vector3.Zero) throw Error(v, $"{n} must be nonzero.");
+            x.Direction = direction;
+        }, x => Vector(x.Direction));
+        RegisterValue<Planet>(nameof(Planet.Color), (x, v, n) => x.Color = ReadColor(v, n), x => WriteColor(x.Color));
+        RegisterValue<Planet>(nameof(Planet.AngularDiameter), (x, v, n) => x.AngularDiameter = ReadNumber(v, n), x => Number(x.AngularDiameter));
 
         RegisterValue<BaseCube>(nameof(BaseCube.Size), (cube, value, name) => cube.Size = ReadVector(value, name), cube => Vector(cube.Size));
         RegisterValue<BaseCube>(nameof(BaseCube.Color), (cube, value, name) => {
@@ -58,6 +89,20 @@ internal static class PropertyRegistry {
         RegisterReference<User, Model>(nameof(User.Character), (user, character, _, _) => user.Character = character, user => user.Character);
     }
 
+    private static void RegisterLightSource<T>(Func<T, LightSource> source, string colorName) where T : Instance {
+        RegisterValue<T>(colorName, (x, v, n) => source(x).Color = ReadColor(v, n), x => WriteColor(source(x).Color));
+        RegisterValue<T>(nameof(LightSource.Brightness), (x, v, n) => source(x).Brightness = ReadNumber(v, n), x => Number(source(x).Brightness));
+        RegisterValue<T>(nameof(LightSource.Enabled), (x, v, n) => source(x).Enabled = ReadBool(v, n), x => Bool(source(x).Enabled));
+        RegisterValue<T>(nameof(LightSource.CastShadows), (x, v, n) => source(x).CastShadows = ReadBool(v, n), x => Bool(source(x).CastShadows));
+    }
+
+    private static Color3 ReadColor(YamlNode value, string name) {
+        var color = ReadVector(value, name);
+        return new Color3(color.X, color.Y, color.Z);
+    }
+
+    private static YamlNode WriteColor(Color3 color) => Components(color.R, color.G, color.B);
+
     internal static IEnumerable<(string Name, Property Definition)> For(Instance owner) {
         foreach (var (key, definition) in properties) {
             if (key.Item1.IsInstanceOfType(owner) && ReferenceEquals(Find(owner.GetType(), key.Item2), definition)) {
@@ -85,8 +130,8 @@ internal static class PropertyRegistry {
         return null;
     }
 
-    private static void RegisterValue<T>(string name, Action<T, YamlNode, string> apply, Func<T, YamlNode> write) where T : Instance {
-        properties.Add((typeof(T), name), new ValueProperty((owner, value) => apply((T)owner, value, name), owner => write((T)owner)));
+    private static void RegisterValue<T>(string name, Action<T, YamlNode, string> apply, Func<T, YamlNode> write, bool persist = true) where T : Instance {
+        properties.Add((typeof(T), name), new ValueProperty((owner, value) => apply((T)owner, value, name), owner => write((T)owner), persist));
     }
 
     private static void RegisterReference<T, TTarget>(string name, Action<T, TTarget?, string, YamlNode> apply, Func<T, TTarget?> read)

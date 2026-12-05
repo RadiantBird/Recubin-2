@@ -31,11 +31,15 @@
   </ItemGroup>
   <ItemGroup Condition="$([MSBuild]::IsOSPlatform('Windows'))">
     <BgfxShader Include="shaders/vs_cube.sc" Type="vertex" Platform="windows" Profile="s_5_0" Out="$(OutDir)shaders/d3d12/vs_cube.bin" TargetPath="shaders/d3d12/vs_cube.bin" />
+    <BgfxShader Include="shaders/vs_shadow.sc" Type="vertex" Platform="windows" Profile="s_5_0" Out="$(OutDir)shaders/d3d12/vs_shadow.bin" TargetPath="shaders/d3d12/vs_shadow.bin" />
     <BgfxShader Include="shaders/fs_cube.sc" Type="fragment" Platform="windows" Profile="s_5_0" Out="$(OutDir)shaders/d3d12/fs_cube.bin" TargetPath="shaders/d3d12/fs_cube.bin" />
+    <BgfxShader Include="shaders/fs_shadow.sc" Type="fragment" Platform="windows" Profile="s_5_0" Out="$(OutDir)shaders/d3d12/fs_shadow.bin" TargetPath="shaders/d3d12/fs_shadow.bin" />
   </ItemGroup>
   <ItemGroup>
     <BgfxShader Include="shaders/vs_cube.sc" Type="vertex" Platform="linux" Profile="330" Out="$(OutDir)shaders/opengl/vs_cube.bin" TargetPath="shaders/opengl/vs_cube.bin" />
+    <BgfxShader Include="shaders/vs_shadow.sc" Type="vertex" Platform="linux" Profile="330" Out="$(OutDir)shaders/opengl/vs_shadow.bin" TargetPath="shaders/opengl/vs_shadow.bin" />
     <BgfxShader Include="shaders/fs_cube.sc" Type="fragment" Platform="linux" Profile="330" Out="$(OutDir)shaders/opengl/fs_cube.bin" TargetPath="shaders/opengl/fs_cube.bin" />
+    <BgfxShader Include="shaders/fs_shadow.sc" Type="fragment" Platform="linux" Profile="330" Out="$(OutDir)shaders/opengl/fs_shadow.bin" TargetPath="shaders/opengl/fs_shadow.bin" />
   </ItemGroup>
   <Target Name="SetBgfxShaderTargetPaths" AfterTargets="BgfxCompileShaders" BeforeTargets="AssignTargetPaths">
     <ItemGroup>

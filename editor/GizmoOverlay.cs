@@ -96,11 +96,7 @@ internal sealed class GizmoOverlay : Control {
         return true;
     }
 
-    internal bool UpdateDrag(Point point) {
-        if (drag == null || !drag.Update(point)) return false;
-        InvalidateVisual();
-        return true;
-    }
+    internal bool UpdateDrag(Point point) => drag?.Update(point) == true;
 
     internal bool End(bool cancel) {
         if (drag is not { } previous) return false;

@@ -34,6 +34,7 @@ internal sealed class D3DViewport : Control, IDisposable {
     private bool failed;
 
     internal bool Active { get; set; } = true;
+    internal event Action? FrameSubmitting;
     internal event Action? FrameReady;
     internal event Action<string>? Failed;
 
@@ -82,7 +83,10 @@ internal sealed class D3DViewport : Control, IDisposable {
                 if (disposed || !Active) return;
 
                 DrawFrame(size);
-                await surface!.UpdateWithKeyedMutexAsync(imported!, CompositionKey, RenderKey);
+                var update = surface!.UpdateWithKeyedMutexAsync(imported!, CompositionKey, RenderKey);
+                // Invalidate overlays before Avalonia commits this texture update.
+                FrameSubmitting?.Invoke();
+                await update;
                 if (!disposed) FrameReady?.Invoke();
             }
         }

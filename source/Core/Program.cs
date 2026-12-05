@@ -119,6 +119,8 @@ internal static class Program {
         var sceneTransform = new CFrame(Vector3.Zero, tilt);
         var tiltedUp = Vector3.Transform(Vector3.UnitY, tilt);
         workspace.Gravity = -tiltedUp * 196.2f;
+        var sun = new DirectionalLight { Name = "Sun", Direction = new Vector3(-0.4f, -0.8f, -0.5f), Parent = workspace };
+        sun.Source.Brightness = 0.75f;
         var floor = new Cube {
             Name = "Floor", Position = new Vector3(0, -1, 0), Size = new Vector3(40, 2, 30),
             Color = new Color3(0.45f, 0.5f, 0.45f), Anchored = true, Parent = workspace

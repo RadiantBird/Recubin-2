@@ -22,6 +22,7 @@
 
 ## 座標と Model
 
+- 3D のワールド座標は右手座標系。回転が恒等のカメラでは +X が右、+Y が上、−Z が前方。Direct3D と OpenGL でワールド座標の向きは共通で、投影後の深度範囲は描画バックエンドに合わせて調整する。
 - `CFrame` は位置 `Vector3` と回転 `Quaternion` を持つ mutable な値型。回転は設定時に検証・正規化し、ゼロまたは非有限の Quaternion は受け付けない。`default(CFrame)` は恒等変換として扱う。
 - `A * B` は B を適用してから A を適用する。`CFrame * Vector3` は点を変換し、`Inverse()`、`ToWorldSpace()`、`ToObjectSpace()` を提供する。
 - `Spatial.CFrame` と `Position` はローカル、`WorldCFrame` と `WorldPosition` はワールド座標。基準となる親は、`Folder` などを飛ばした最も近い `Spatial` 祖先。ワールド座標への代入は親座標系に変換する。
@@ -57,11 +58,20 @@
 - Character: Character と Root があるとき、`UpVector` を基準に Root の周囲を矢印キーで周回する。WASD はカメラの視線を Root の上方向に垂直な面へ投影した方向に移動力を加える。Root の前方向もカメラの視線に沿ってヨー回転する。Character または Root がない場合は Free と同様に操作する。
 - Space を押した瞬間、正規化した `UpVector` 方向へジャンプの力積を一度加える。接地判定はないため、空中でも押し直せば再ジャンプできる。Programmable は User によるカメラ操作を行わない。
 
+## 照明と天球
+
+- Workspace の子孫から最初に見つかる `Lighting` の設定を使う。別の Workspace に属する光源や Lighting はその Workspace の設定に従う。Lighting を置かない場合の既定値は白の環境光（強度 0.25）、影有効、マップ解像度 512、影の距離 60 stud、深度バイアス 0.0002。
+- PointLight、SpotLight、DirectionalLight は Spatial。Model を含む Workspace 内の任意の親の下に配置できる。光源は `Source` に通常の C# クラス `LightSource` を保持する。既定値は白、強度 1、有効、影あり。点光源とスポットライトの `Range` は stud 単位で既定値 20。距離減衰は範囲の境界でゼロになる。
+- SpotLight と DirectionalLight の `Direction` はローカルの光の進行方向（既定値 −Z）。`Rotation` は同じ方向を表す `Vector2` で、X が +Y 軸まわりの yaw、Y が +X 軸まわりの pitch、単位は度。描画では Spatial のワールド回転を適用する。SpotLight の `ConeAngle` は円錐の全開き角で、既定値 45 度。描画時は 1〜179 度に制限する。
+- Planet はカメラ移動に追従する天球上の球として、シーンの背景に描く。ワールド原点からの位置ベクトルで方向を指定し、原点の場合は −Z とする。`Color` は天体の表示色、`AngularDiameter` は見かけの直径（度、既定値 2）。`Source.Enabled` を有効にすると天体方向から平行光として照らす。天体には剛体を生成しない。
+- 環境光に、ツリー順で最大 8 個の有効な光源の拡散光を加算する。影を生成する各光源にシャドウマップを割り当て、点光源には 6 面を使う。GPU の上限とアトラス全体の 4096 ピクセル上限に収まるよう、面の解像度を 16〜2048 の範囲で制限する。`ShadowDistance` はカメラから影を適用する距離、`ShadowBias` は深度比較に加えるバイアス。半透明の Cube は影を受ける。影を落とすのは不透明な Cube。ツリーの走査は構成変更時に限り、光源の設定・座標や遮蔽物の移動は次の描画に反映する。
+- シーンファイルと Properties に Lighting、PointLight、SpotLight、DirectionalLight、Planet を登録する。光源の `Color`、`Brightness`、`Enabled`、`CastShadows` は平坦なプロパティとして扱う。Planet の光源色は `LightColor`。SpotLight と DirectionalLight の向きは `Direction: [x, y, z]` または `Rotation: [yaw, pitch]` で指定できる。保存時は `Direction` を使い、Spatial のクォータニオンは `CFrameRotation` に保存する。
+
 ## シーンファイル (.rcbn v2)
 
 - `dotnet run -- scene.rcbn` でシーンを起動する。引数なしではデモを起動する。起動するシーンには `Application` 直下に一つの `Workspace` が必要。操作には直下の最初の `User` を使い、カメラはその `Camera` 参照、直下の最初の `Camera`、既定カメラの順に選ぶ。
 - UTF-8 の単一 YAML 文書に `recubin.type: scene`、`recubin.version: 2`、`Application` を指定する。 `Children` の各項目は `ClassName` と任意の `Name`、`Properties`、`Children` を持つ。名前を省略するとクラス名を使う。ルートの `Properties` は空または省略とする。
-- 読み込み対象は Instance、Workspace、Folder、Resource、Source、Spatial、Model、BaseCube、Cube、MeshCube、Illusion、Humanoid、Camera、User。読み込める値は Workspace の Gravity、Spatial の Position と Rotation、BaseCube の Size・Color・Transparency・Anchored・CanCollide・CanTouch、Cube の Shape、Camera の Mode・MoveSpeed・RotationSpeed・LocalRotationOption、User の UpVector。省略時はクラスの既定値を使う。
+- 読み込み対象は Instance、Workspace、Folder、Resource、Source、Spatial、Model、BaseCube、Cube、MeshCube、Illusion、Humanoid、Camera、User、および「照明と天球」に記載の 5 クラス。既存クラスで読み込める値は Workspace の Gravity、Spatial の Position と Rotation、BaseCube の Size・Color・Transparency・Anchored・CanCollide・CanTouch、Cube の Shape、Camera の Mode・MoveSpeed・RotationSpeed・LocalRotationOption、User の UpVector。省略時はクラスの既定値を使う。
 - 位置・重力・サイズ・上方向は `[x, y, z]`、色は `[r, g, b]`、回転はクォータニオン `[x, y, z, w]`、LocalRotationOption は真偽値の `[x, y, z]` で指定する。位置と回転はローカル変換として合成する。Model の中心は既存の規則で更新され、子のワールド変換は保たれる。
 - Model の PrimaryCube と User の Camera・Character は、`/Workspace/Character/Root` のように Application 直下から名前をたどる。名前中の `~` と `/` はそれぞれ `~0` と `~1` で表す。参照は全インスタンスの構築後に解決し、省略または `null` で未設定にできる。旧バージョン、同じ親の下の同名、未対応クラス・プロパティ、無効な参照などは読み込みエラーとする。
 - 内部サービスの FileManager が読み込みと Windows のファイル選択を担当する。選択をキャンセルした場合は空文字列を返す。保存は同じ `.rcbn` v2 形式でファイルに書き出す。
@@ -120,13 +130,15 @@ Application:
 
 ## ギズモ
 
+- Windows の D3D11 共有ビューポートでは、カメラやシーンの変化に伴うギズモの再描画を、3D フレームの共有テクスチャ更新と同じタイミングで要求する。
+
 - Explorer で単一の Spatial を選び、Toolbar の Move / Rotate / Resize と World / Local を選ぶ。Move は正負 6 軸、Rotate は 3 軸のリング、Resize は Size を持つ BaseCube の 6 方向のハンドルを使う。ドラッグ中はカメラのキー操作を止め、Esc・フォーカス喪失・ポインターキャプチャ喪失で元の状態に戻す。
 - Move・Rotate・Resize のスナップは独立して設定できる。初期は有効で、それぞれ 1 stud・15 度・1 stud。増分はドラッグ開始時からの差分に適用する。
 - Local の拡縮では反対側の面を固定する。回転した BaseCube を World で拡縮するときは反対側の投影境界を固定し、世界軸への投影に応じてローカル寸法を変える。せん断は行わない。
 
 ## 現在のデモシーン
 
-`source/Core/Program.cs` は固定床、5 種類の落下 Cube、Character / Root / Humanoid を作る。シーンはワールド Z 軸の周りに 45 度回転し、重力、User の上方向、カメラ初期姿勢も同じ回転に合わせる。カメラは Character モードで開始する。このシーン固有の傾斜は `Workspace.Gravity` の既定値を変更するものではない。
+`source/Core/Program.cs` は固定床、5 種類の落下 Cube、Character / Root / Humanoid、および影を落とす DirectionalLight を作る。シーンはワールド Z 軸の周りに 45 度回転し、重力、User の上方向、カメラ初期姿勢も同じ回転に合わせる。カメラは Character モードで開始する。このシーン固有の傾斜は `Workspace.Gravity` の既定値を変更するものではない。
 
 ## 検証と今後の変更時の確認点
 

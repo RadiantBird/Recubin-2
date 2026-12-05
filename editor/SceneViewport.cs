@@ -87,6 +87,7 @@ internal sealed class SceneViewport : Grid, IDisposable {
         }
         if (cpu == null && !HasGpu && OperatingSystem.IsWindows() && !ForceCpu && !useCpu) {
             var d3dView = new D3DViewport { Active = active };
+            d3dView.FrameSubmitting += gizmo.InvalidateVisual;
             d3dView.FrameReady += GpuFrameReady;
             d3dView.Failed += error => Dispatcher.UIThread.Post(() => {
                 if (ReferenceEquals(d3d, d3dView)) UseCpu(error);
@@ -248,7 +249,7 @@ internal sealed class SceneViewport : Grid, IDisposable {
     }
 
     internal void RequestFrame() {
-        gizmo.InvalidateVisual();
+        if (d3d == null) gizmo.InvalidateVisual();
         if (workspace == null) return;
         needsFrame = true;
         if (!active) return;

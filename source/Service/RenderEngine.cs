@@ -26,9 +26,15 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
         }
     }
 
-    private void RefreshCubes(Instance node) {
+    private void RefreshScene(Instance node, bool collectLighting) {
+        if (node != workspace && node is Workspace) collectLighting = false;
         if (node is Cube cube) cubes.Add(cube);
-        foreach (Instance child in node.Children.Values) RefreshCubes(child);
+        if (collectLighting) {
+            if (node is Lighting settings) lighting ??= settings;
+            if (node is Light or Planet) lightNodes.Add((Spatial)node);
+            if (node is Planet planet) planets.Add(planet);
+        }
+        foreach (Instance child in node.Children.Values) RefreshScene(child, collectLighting);
     }
 
     private readonly Dictionary<Cube.CubeType, (VertexBufferHandle Vertex, IndexBufferHandle Index)> meshes = new();
@@ -143,7 +149,7 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
         homogeneousDepth = Graphics.GetCaps()->HomogeneousDepth != 0;
         swapChain = settings.SwapChain;
         drawable = true;
-        Graphics.SetViewClear(0, (ushort)(ClearFlags.Color | ClearFlags.Depth), clearColor, 1.0f, 0);
+        Graphics.SetViewClear(SceneView, (ushort)(ClearFlags.Color | ClearFlags.Depth), clearColor, 1.0f, 0);
         string shaderBackend = rendererType is RendererType.Direct3D11 or RendererType.Direct3D12 ? "d3d12" : "opengl";
         var vertexShader = LoadShader(shaderBackend, "vs_cube.bin");
         var fragmentShader = LoadShader(shaderBackend, "fs_cube.bin");
@@ -154,7 +160,8 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
         programInitialized = true;
         colorUniform = Graphics.CreateUniform("u_color", UniformType.Vec4, 1);
         colorUniformInitialized = true;
-        Graphics.SetViewMode(0, ViewMode.Sequential);
+        Graphics.SetViewMode(SceneView, ViewMode.Sequential);
+        InitializeLighting(shaderBackend);
     }
 
     internal bool pollEvents(ApplicationInput input) {
@@ -197,27 +204,24 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
     private void DrawScene(ushort width, ushort height, bool preserveAlpha) {
         if (cacheDirty) {
             cubes.Clear();
-            RefreshCubes(workspace);
+            lightNodes.Clear();
+            planets.Clear();
+            lighting = null;
+            RefreshScene(workspace, collectLighting: true);
             cacheDirty = false;
         }
-        Graphics.SetViewRect(0, 0, 0, width, height, 0.0f, 1.0f);
+        Graphics.SetViewRect(SceneView, 0, 0, width, height, 0.0f, 1.0f);
         Camera.UpdateMatrices((float)width / height);
         var view = Camera.View;
         var projection = Camera.Projection;
-        if (homogeneousDepth) {
-            // Convert .NET's [0, 1] clip depth to OpenGL's [-1, 1]: z' = 2z - w.
-            projection.M33 = 2 * projection.M33 - projection.M34;
-            projection.M43 = 2 * projection.M43 - projection.M44;
-        }
-        Graphics.SetViewTransform(0, &view, &projection);
-        Graphics.Touch(0);
+        AdjustClipDepth(ref projection);
+        PrepareLighting();
+        Graphics.SetViewTransform(SceneView, &view, &projection);
+        Graphics.Touch(SceneView);
+        DrawPlanets();
         foreach (Cube cube in cubes.Where(cube => cube.Transparency == 0).Concat(cubes.Where(cube => cube.Transparency > 0 && cube.Transparency < 1).OrderByDescending(cube => Vector3.DistanceSquared(Camera.WorldPosition, cube.WorldPosition)))) {
-            var mesh = GetMesh(cube.Shape);
-            var world = cube.WorldCFrame;
-            var model = Matrix4x4.CreateScale(cube.Size) * Matrix4x4.CreateFromQuaternion(world.Rotation) * Matrix4x4.CreateTranslation(world.Position);
-            Graphics.SetTransform(&model, 1);
-            Graphics.SetVertexBuffer(0, mesh.Vertex, 0, uint.MaxValue);
-            Graphics.SetIndexBuffer(mesh.Index, 0, uint.MaxValue);
+            BindMesh(cube.Shape, CubeTransform(cube));
+            BindLighting();
             var color4 = new Color4(cube.Color.R, cube.Color.G, cube.Color.B, 1.0f - cube.Transparency);
             Graphics.SetUniform(colorUniform, &color4, 1);
             ulong state = (ulong)(StateFlags.WriteRgb | StateFlags.DepthTestLess | StateFlags.CullCw | StateFlags.Msaa);
@@ -230,8 +234,27 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
                 state |= src | (dst << 4) | (src << 8) | (dst << 12);
             }
             Graphics.SetState(state, 0);
-            Graphics.Submit(0, program, 0, 255);
+            Graphics.Submit(SceneView, program, 0, 255);
         }
+    }
+
+    private void AdjustClipDepth(ref Matrix4x4 projection) {
+        if (!homogeneousDepth) return;
+        projection.M33 = 2 * projection.M33 - projection.M34;
+        projection.M43 = 2 * projection.M43 - projection.M44;
+    }
+
+    private static Matrix4x4 CubeTransform(Cube cube) {
+        var world = cube.WorldCFrame;
+        return Matrix4x4.CreateScale(cube.Size) * Matrix4x4.CreateFromQuaternion(world.Rotation) *
+            Matrix4x4.CreateTranslation(world.Position);
+    }
+
+    private void BindMesh(Cube.CubeType shape, Matrix4x4 model) {
+        var mesh = GetMesh(shape);
+        Graphics.SetTransform(&model, 1);
+        Graphics.SetVertexBuffer(0, mesh.Vertex, 0, uint.MaxValue);
+        Graphics.SetIndexBuffer(mesh.Index, 0, uint.MaxValue);
     }
 
     public void Dispose() {
@@ -243,6 +266,7 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
         try {
             if (bgfxInitialized) {
                 ReleaseEditorTarget();
+                ReleaseLighting();
                 foreach (var mesh in meshes.Values) {
                     Graphics.DestroyVertexBuffer(mesh.Vertex);
                     Graphics.DestroyIndexBuffer(mesh.Index);
