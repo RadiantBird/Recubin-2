@@ -10,6 +10,7 @@ internal static class DamBenchmark {
     private static readonly VoxelBounds HighGround = Box(18,8,4,43,18,18);
     private const int SettlingLimit = 1200;
     private const int BenchmarkFrames = 60;
+    private const int FramesPerFluidPeriod = 60 / SmoothTerrain.FluidUpdatesPerSecond;
 
     internal static void WriteFixture(string path) {
         var terrain = new SmoothTerrain { FilePath = path };
@@ -90,7 +91,7 @@ internal static class DamBenchmark {
                 if (activeTicks.Count % 30 == 0) Require(renderer.pollEvents(app.Input), "Benchmark window was closed.");
                 activeTicks.Add(Tick());
             }
-            Report($"Flow-only ({activeTicks.Count + 10} ticks since breach)", activeTicks);
+            Report($"Flow-only ({activeTicks.Count + BenchmarkFrames / FramesPerFluidPeriod} ticks since breach)", activeTicks);
             bool settled = !terrain.FluidActive;
             Console.WriteLine($"Settled={settled}; outlet={Amount(Outlet)/(double)ushort.MaxValue:F2}; lowland={Amount(Basin)/(double)ushort.MaxValue:F2}; high ground={Amount(HighGround)/(double)ushort.MaxValue:F2} filled cell equivalents.");
             Require(Amount(Basin) > 0, "Water must enter the lowland beyond the high ground.");
@@ -120,7 +121,7 @@ internal static class DamBenchmark {
                 double nextDraw = 0, fluidMilliseconds = 0;
                 for (int frame = 0; frame < BenchmarkFrames; frame++) {
                     long start = Stopwatch.GetTimestamp();
-                    if (frame % 6 == 0) terrain.ScheduleFluidStep(workspace);
+                    if (frame % FramesPerFluidPeriod == 0) terrain.ScheduleFluidStep(workspace);
                     Render();
                     nextDraw += frameInterval;
                     double delay = nextDraw - clock.Elapsed.TotalSeconds;
@@ -132,14 +133,14 @@ internal static class DamBenchmark {
                         delay = nextDraw - clock.Elapsed.TotalSeconds;
                     }
                     if (delay > 0) SDL.DelayPrecise((ulong)(delay * 1_000_000_000));
-                    if (frame % 6 == 5) {
+                    if (frame % FramesPerFluidPeriod == FramesPerFluidPeriod - 1) {
                         ticks.Add(fluidMilliseconds);
                         fluidMilliseconds = 0;
                     }
                     frames.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
                 }
                 Report(name + " frame",frames);
-                Report(name + " fluid work per 10 Hz period",ticks);
+                Report($"{name} fluid work per {SmoothTerrain.FluidUpdatesPerSecond} Hz period",ticks);
                 Console.WriteLine($"{name}: {renderer.LiquidMeshRefreshCount-initialRefreshes} liquid mesh refreshes across {BenchmarkFrames} frames.");
                 Console.WriteLine($"{name}: {1000/frames.Average():F1} FPS (software paced); active cells={terrain.ActiveFluidCells}; carried visits={terrain.PendingFluidVisits}.");
             }

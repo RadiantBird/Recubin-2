@@ -57,8 +57,13 @@ internal static class Program {
                         nextDraw += (Math.Floor((now - nextDraw) / drawInterval) + 1) * drawInterval;
                         renderer.draw();
                     }
-                    double delay = Math.Min(nextUpdate, nextDraw) - clock.Elapsed.TotalSeconds;
-                    if (physics.ProcessPendingFluid(delay)) continue;
+                    now = clock.Elapsed.TotalSeconds;
+                    double updateSlack = nextUpdate - now;
+                    double drawSlack = nextDraw - now;
+                    // One update can wait behind a water slice when the simulation is on schedule.
+                    double fluidSlack = Math.Min(drawSlack, updateSlack > 0 ? updateSlack + updateInterval : updateSlack);
+                    if (physics.ProcessPendingFluid(fluidSlack)) continue;
+                    double delay = Math.Min(updateSlack, drawSlack);
                     if (delay > 0) SDL.DelayPrecise((ulong)(delay * 1_000_000_000));
                 }
                 return 0;

@@ -65,7 +65,7 @@ internal partial class PhysicsEngine {
     internal bool ProcessPendingFluid(double idleSeconds) {
         if (terrains.Count == 0 || (idleSeconds < 0.00075 && !fluidFallbackPending)) return false;
         // Give other terrain instances and the next engine deadline a chance between slices.
-        double sliceSeconds = Math.Clamp(idleSeconds - 0.00025, 0.0005, 0.004);
+        double sliceSeconds = Math.Clamp(idleSeconds - 0.00025, 0.0005, 0.006);
         long deadline = Stopwatch.GetTimestamp() + (long)(sliceSeconds * Stopwatch.Frequency);
         for (int i = 0; i < terrains.Count; i++) {
             int index = (nextFluidTerrain + i) % terrains.Count;

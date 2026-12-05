@@ -4,9 +4,29 @@ using System.Numerics;
 namespace Recubin;
 
 public sealed partial class SmoothTerrain {
-    internal const float FluidStep = 0.1f;
+    internal const int FluidUpdatesPerSecond = 30;
+    internal const float FluidStep = 1f / FluidUpdatesPerSecond;
 
     private const int BudgetCheckInterval = 8;
+    private const int ParallelBatchSize = 2048;
+    private const int ParallelThreshold = 512;
+    private const int CellsPerWorker = 128;
+    private const int ParallelSampleInterval = 64;
+    private int eligibleSliceNumber;
+    private double serialCostPerCell, parallelCostPerCell;
+    private static readonly ParallelOptions FluidWorkers = new() {
+        MaxDegreeOfParallelism = Environment.ProcessorCount,
+        TaskScheduler = TaskScheduler.Default
+    };
+    private readonly record struct FluidTransfer(TerrainCell Source, VoxelCoord Destination, TerrainCell Target, int Amount);
+    private FluidBatch? fluidBatch;
+
+    private sealed class FluidBatch {
+        internal readonly VoxelCoord[] Cells = new VoxelCoord[ParallelBatchSize];
+        internal readonly int[] Order = new int[ParallelBatchSize], Scratch = new int[ParallelBatchSize];
+        internal readonly FluidTransfer[] Transfers = new FluidTransfer[ParallelBatchSize];
+        internal readonly Dictionary<VoxelCoord, TerrainChunk> Chunks = new();
+    }
     internal static readonly VoxelCoord[] Neighbors =
         [new(1,0,0),new(-1,0,0),new(0,1,0),new(0,-1,0),new(0,0,1),new(0,0,-1)];
     private Vector3? lastGravity;
@@ -35,6 +55,8 @@ public sealed partial class SmoothTerrain {
         seedWetChunks = true;
         pendingFluidVisits = 0;
         fluidVisitTurn = 0;
+        eligibleSliceNumber = 0;
+        serialCostPerCell = parallelCostPerCell = 0;
     }
 
     private void WakeNeighbors(VoxelCoord cell) {
@@ -51,7 +73,7 @@ public sealed partial class SmoothTerrain {
 
     internal void StepFluid(Workspace workspace) {
         ScheduleFluidStep(workspace);
-        ProcessFluidSlice(Stopwatch.GetTimestamp() + Stopwatch.Frequency * 9 / 100);
+        ProcessFluidSlice(Stopwatch.GetTimestamp() + Stopwatch.Frequency * 9 / (10 * FluidUpdatesPerSecond));
     }
 
     internal void ScheduleFluidStep(Workspace workspace) {
@@ -66,6 +88,8 @@ public sealed partial class SmoothTerrain {
             wetCursor = null;
             pendingFluidVisits = 0;
             fluidVisitTurn = 0;
+            eligibleSliceNumber = 0;
+            serialCostPerCell = parallelCostPerCell = 0;
             seedWetChunks = down != Vector3.Zero;
             lastGravity = down;
         }
@@ -84,10 +108,27 @@ public sealed partial class SmoothTerrain {
         VoxelBounds bounds = target.FluidBounds!.Value;
         long remaining = pendingFluidVisits;
         int turn = fluidVisitTurn;
+        long started = Stopwatch.GetTimestamp();
+        bool eligible = Environment.ProcessorCount > 1 && Math.Min(remaining, target.ActiveCellCount) >= ParallelThreshold &&
+            deadline > started && deadline - started >= Stopwatch.Frequency / 500;
+        bool parallelMode = false;
+        if (eligible) {
+            eligibleSliceNumber++;
+            // Compare full slices so queueing, storage and mesh invalidation are part of the cost.
+            bool parallelHasMargin = parallelCostPerCell * 1.15 < serialCostPerCell;
+            parallelMode = serialCostPerCell > 0 && (parallelCostPerCell == 0 ||
+                (eligibleSliceNumber % ParallelSampleInterval == 0 ? !parallelHasMargin : parallelHasMargin));
+        }
+        int processed = 0;
         var nextCursor = wetCursor;
         bool nextSeed = seedWetChunks;
         var edited = new Dictionary<VoxelCoord, TerrainChunk>();
         var batchEdits = new HashSet<VoxelCoord>();
+        var readChunks = new Dictionary<VoxelCoord, TerrainChunk>();
+        var readOwners = new HashSet<VoxelCoord>();
+        int[] heads = Array.ConvertAll(Neighbors, direction =>
+            (int)MathF.Round(Vector3.Dot(down, direction.Vector) * ushort.MaxValue));
+        Func<VoxelCoord, TerrainCell> readCurrent = Get;
         target.AtomicEdit(() => {
             if (nextSeed) {
                 int previouslyActive = target.ActiveCellCount;
@@ -105,15 +146,24 @@ public sealed partial class SmoothTerrain {
             }
 
             do {
-                for (int i = 0; i < BudgetCheckInterval && remaining > 0; i++) {
-                    // Reserve every fourth visit for the regular queue across slices.
-                    if (!target.TryPopActiveCell(preferFront: turn != 3, out var cell)) break;
-                    turn = (turn + 1) % 4;
-                    remaining--;
-                    Process(cell);
+                int available = (int)Math.Min(remaining, target.ActiveCellCount);
+                long now = Stopwatch.GetTimestamp();
+                long slack = deadline > now ? deadline - now : 0;
+                bool largeBatch = available >= ParallelThreshold && slack >= Stopwatch.Frequency / 500;
+                int batchLimit = largeBatch
+                    ? Math.Min(available, slack >= Stopwatch.Frequency / 300 ? ParallelBatchSize : ParallelBatchSize / 2)
+                    : BudgetCheckInterval;
+                if (parallelMode && largeBatch) {
+                    ProcessParallel(batchLimit);
+                } else {
+                    for (int i = 0; i < batchLimit && TryTake(out var cell); i++) {
+                        Apply(cell, Plan(cell, readCurrent));
+                        if (largeBatch && (i + 1) % 64 == 0 && Stopwatch.GetTimestamp() >= deadline) break;
+                    }
                 }
-                foreach (var key in batchEdits) target.Stage(key, edited[key]);
+                foreach (var key in batchEdits) target.StageFluid(key, edited[key]);
                 batchEdits.Clear();
+
             } while (remaining > 0 && target.HasActiveCells && Stopwatch.GetTimestamp() < deadline);
         });
         wetCursor = nextCursor;
@@ -121,52 +171,132 @@ public sealed partial class SmoothTerrain {
         pendingFluidVisits = target.HasActiveCells ? remaining : 0;
         fluidVisitTurn = turn;
         foreach (var key in edited.Keys) InvalidateMeshes(key, solid: false, fluid: true);
+        if (eligible && processed > 0) {
+            double cost = (Stopwatch.GetTimestamp() - started) / (double)processed;
+            ref double average = ref (parallelMode ? ref parallelCostPerCell : ref serialCostPerCell);
+            average = average == 0 ? cost : average * 0.875 + cost * 0.125;
+        }
 
-        void Process(VoxelCoord cell) {
-            TerrainCell source = Get(cell);
-            if (source.Amount == 0) return;
+        bool TryTake(out VoxelCoord cell) {
+            cell = default;
+            if (remaining == 0 || !target.TryPopActiveCell(preferFront: turn != 3, out cell)) return false;
+            turn = (turn + 1) % 4;
+            remaining--;
+            processed++;
+            return true;
+        }
+
+        void ProcessParallel(int count) {
+            var batch = fluidBatch ??= new();
+            batch.Chunks.Clear();
+            VoxelBounds chunkBounds = bounds.ChunkBounds;
+            for (int i = 0; i < count; i++) {
+                if (!TryTake(out batch.Cells[i])) throw new InvalidOperationException("The fluid queue shrank while selecting a batch.");
+                var key = TerrainChunk.Key(batch.Cells[i]);
+                if (!readOwners.Add(key)) continue;
+                Snapshot(key);
+                foreach (var direction in Neighbors) {
+                    if (key.TryOffset(direction, out var neighbor) && chunkBounds.Contains(neighbor)) Snapshot(neighbor);
+                }
+            }
+            readOwners.Clear();
+
+            try {
+                FluidOctree.Reorder(batch.Cells, count, batch.Order, batch.Scratch);
+                int workers = Math.Min(Environment.ProcessorCount, count / CellsPerWorker);
+                Func<VoxelCoord, TerrainCell> readSnapshot = point =>
+                    batch.Chunks[TerrainChunk.Key(point)].Cells[TerrainChunk.Index(point)];
+                Parallel.For(0, workers, FluidWorkers, worker => {
+                    var (start, end) = FluidOctree.WorkerRange(count, worker, workers);
+                    for (int i = start; i < end; i++) {
+                        int index = batch.Order[i];
+                        batch.Transfers[index] = Plan(batch.Cells[index], readSnapshot);
+                    }
+                });
+
+                // Commit in FIFO order. Changes to a source or destination can invalidate a proposal.
+                for (int i = 0; i < count; i++) {
+                    var cell = batch.Cells[i];
+                    var transfer = batch.Transfers[i];
+                    if (transfer.Amount == 0) continue;
+                    var source = Get(cell);
+                    var destination = Get(transfer.Destination);
+                    if (source.Amount != transfer.Source.Amount || source.Fluid != transfer.Source.Fluid ||
+                        destination.Amount != transfer.Target.Amount || destination.Fluid != transfer.Target.Fluid) {
+                        transfer = Plan(cell, readCurrent);
+                    }
+                    Apply(cell, transfer);
+                }
+            } finally {
+                batch.Chunks.Clear();
+            }
+
+            void Snapshot(VoxelCoord key) {
+                if (!batch.Chunks.ContainsKey(key)) batch.Chunks.Add(key, GetChunk(key));
+            }
+        }
+
+        FluidTransfer Plan(VoxelCoord cell, Func<VoxelCoord, TerrainCell> read) {
+            TerrainCell source = read(cell);
+            if (source.Amount == 0) return default;
             VoxelCoord destination = default;
             TerrainCell targetCell = default;
             int best = 0;
-            foreach (var direction in Neighbors) {
-                if (!cell.TryOffset(direction, out var neighbor) || !bounds.Contains(neighbor)) continue;
-                TerrainCell candidate = Get(neighbor);
+            for (int i = 0; i < Neighbors.Length; i++) {
+                if (!cell.TryOffset(Neighbors[i], out var neighbor) || !bounds.Contains(neighbor)) continue;
+                TerrainCell candidate = read(neighbor);
                 if (candidate.Density > 0 || (candidate.Amount != 0 && candidate.Fluid != source.Fluid)) continue;
-                int head = (int)MathF.Round(Vector3.Dot(down, direction.Vector) * ushort.MaxValue);
                 int transfer = Math.Min(Math.Min(source.Amount, ushort.MaxValue - candidate.Amount),
-                    (source.Amount - candidate.Amount + head) / 2);
+                    (source.Amount - candidate.Amount + heads[i]) / 2);
                 if (transfer <= best) continue;
                 best = transfer;
                 destination = neighbor;
                 targetCell = candidate;
             }
-            if (best == 0) return;
-            ushort remaining = (ushort)(source.Amount - best);
-            Put(cell, source with { Amount = remaining, Fluid = remaining == 0 ? FluidType.None : source.Fluid });
-            Put(destination, targetCell with { Amount = (ushort)(targetCell.Amount + best), Fluid = source.Fluid });
-            WakeWetAround(cell);
-            WakeWetAround(destination);
+            return new(source, destination, targetCell, best);
+        }
+
+        void Apply(VoxelCoord cell, FluidTransfer transfer) {
+            if (transfer.Amount == 0) return;
+            var (source, destination, targetCell, amount) = transfer;
+            ushort remaining = (ushort)(source.Amount - amount);
+            var sourceChunk = Put(cell, source with { Amount = remaining, Fluid = remaining == 0 ? FluidType.None : source.Fluid });
+            var destinationChunk = Put(destination, targetCell with { Amount = (ushort)(targetCell.Amount + amount), Fluid = source.Fluid });
+            // Keep the first enqueue of each endpoint in the same order as the neighbor scan.
+            if (remaining != 0) target.Activate(cell);
+            WakeWetNeighbors(cell, sourceChunk, destination, includeOther: true);
+            WakeWetNeighbors(destination, destinationChunk, cell, includeOther: false);
             if (targetCell.Amount == 0) target.Activate(destination, priority: true);
         }
 
-        TerrainCell Get(VoxelCoord cell) {
-            VoxelCoord key = TerrainChunk.Key(cell);
-            return (edited.TryGetValue(key, out var chunk) ? chunk : target.Read(key)).Cells[TerrainChunk.Index(cell)];
+        TerrainChunk GetChunk(VoxelCoord key) {
+            if (edited.TryGetValue(key, out var changed)) return changed;
+            if (!readChunks.TryGetValue(key, out var chunk)) readChunks.Add(key, chunk = target.Read(key));
+            return chunk;
         }
 
-        void Put(VoxelCoord cell, TerrainCell value) {
+        TerrainCell Get(VoxelCoord cell) => GetChunk(TerrainChunk.Key(cell)).Cells[TerrainChunk.Index(cell)];
+
+        TerrainChunk Put(VoxelCoord cell, TerrainCell value) {
             VoxelCoord key = TerrainChunk.Key(cell);
-            if (!edited.TryGetValue(key, out var chunk)) edited.Add(key, chunk = target.Read(key).Copy());
-            chunk.Cells[TerrainChunk.Index(cell)] = value;
+            if (!edited.TryGetValue(key, out var chunk)) edited.Add(key, chunk = GetChunk(key).CopyForFluid());
+            chunk.SetFluidCell(TerrainChunk.Index(cell), value);
             batchEdits.Add(key);
+            return chunk;
         }
 
-        void WakeWetAround(VoxelCoord cell) {
-            if (Get(cell).Amount != 0) target.Activate(cell);
+        void WakeWetNeighbors(VoxelCoord cell, TerrainChunk chunk, VoxelCoord other, bool includeOther) {
+            VoxelCoord key = TerrainChunk.Key(cell);
             foreach (var direction in Neighbors) {
-                if (cell.TryOffset(direction, out var neighbor) && bounds.Contains(neighbor) && Get(neighbor).Amount != 0) {
-                    target.Activate(neighbor);
+                if (!cell.TryOffset(direction, out var neighbor) || !bounds.Contains(neighbor)) continue;
+                if (neighbor == other) {
+                    if (includeOther) target.Activate(neighbor);
+                    continue;
                 }
+
+                VoxelCoord neighborKey = TerrainChunk.Key(neighbor);
+                var cells = neighborKey == key ? chunk.Cells : GetChunk(neighborKey).Cells;
+                if (cells[TerrainChunk.Index(neighbor)].Amount != 0) target.Activate(neighbor);
             }
         }
     }

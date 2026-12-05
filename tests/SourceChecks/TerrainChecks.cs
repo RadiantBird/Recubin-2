@@ -20,6 +20,8 @@ internal static class TerrainChecks {
             }
             CrossChunkFluid(Path.Combine(directory.FullName,"cross-chunk.sterrain"));
             FluidWorkCarryover(Path.Combine(directory.FullName,"fluid-carryover.sterrain"));
+            FluidCadence(Path.Combine(directory.FullName,"fluid-cadence.sterrain"));
+            ParallelFluid(Path.Combine(directory.FullName,"parallel-fluid.sterrain"));
             SampleScenes(directory.FullName);
             Console.WriteLine(render ? "Terrain, water and GPU readback checks passed." : "Terrain and water checks passed.");
         } finally {
@@ -328,6 +330,67 @@ internal static class TerrainChecks {
         int Amount(VoxelBounds bounds) => terrain.GetVoxels(bounds).Sum(item => (int)MathF.Round(item.Value.FluidLevel*ushort.MaxValue));
     }
 
+    private static void ParallelFluid(string path) {
+        const int jobs = 255, workers = 16;
+        var cells = Enumerable.Range(0, jobs).Select(i => new VoxelCoord(i % 8, i / 8, 0)).ToArray();
+        cells[20] = new(int.MinValue, int.MaxValue, int.MinValue);
+        cells[200] = new(int.MaxValue, int.MinValue, int.MaxValue);
+        var order = new int[jobs];
+        FluidOctree.Reorder(cells, jobs, order, new int[jobs]);
+        Require(order.Order().SequenceEqual(Enumerable.Range(0, jobs)), "octree order visits every cell once");
+        int covered = 0;
+        for (int worker = 0; worker < workers; worker++) {
+            var (start, end) = FluidOctree.WorkerRange(jobs, worker, workers);
+            Require(start == covered && end - start is 15 or 16, "worker ranges stay balanced for skewed octants");
+            covered = end;
+        }
+        Require(covered == jobs, "worker ranges have no gaps");
+
+        var workspace = new Workspace();
+        var region = Box(0,0,0,63,0,31);
+        var terrain = Create(path, region);
+        try {
+            // Adjacent sources compete for the same empty destinations on both sides of a chunk seam.
+            terrain.ScheduleFluidStep(workspace);
+            terrain.ProcessFluidSlice(long.MaxValue);
+            for (int x = 0; x <= 62; x += 2) terrain.SetVoxels(Box(x,0,0,x,0,31), Water(1));
+            for (int step = 0; step < 8; step++) {
+                terrain.StepFluid(workspace);
+                var samples = terrain.GetVoxels(region).ToArray();
+                Require(samples.Sum(item => (long)MathF.Round(item.Value.FluidLevel * ushort.MaxValue)) == 1024L * ushort.MaxValue,
+                    "conflicting parallel transfers conserve integer water volume");
+                Require(samples.All(item => item.Value.FluidLevel is >= 0 and <= 1), "parallel commits stay within capacity");
+            }
+            Require(terrain.GetVoxel(new(15,0,7)).FluidLevel > 0, "parallel transfer fills empty seam cells");
+        } finally {
+            terrain.DiscardChanges();
+        }
+    }
+
+    private static void FluidCadence(string path) {
+        var workspace = new Workspace();
+        var region = Box(0,0,0,7,0,7);
+        var terrain = Create(path, region);
+        terrain.Parent = workspace;
+        try {
+            terrain.ScheduleFluidStep(workspace);
+            terrain.ProcessFluidSlice(long.MaxValue);
+            terrain.SetVoxels(region, Water(1));
+            using var physics = new PhysicsEngine(workspace);
+            physics.Update(PhysicsEngine.StepDuration);
+            Require(terrain.PendingFluidVisits == 0, "the first 60 Hz physics step does not grant water work");
+            physics.Update(PhysicsEngine.StepDuration);
+            Require(terrain.PendingFluidVisits == 64, "the second physics step grants one water period");
+            for (int step = 2; step < 60; step++) physics.Update(PhysicsEngine.StepDuration);
+            Require(terrain.PendingFluidVisits == 30L * 64, "one simulation second grants exactly 30 water periods");
+            terrain.ProcessFluidSlice(long.MaxValue);
+            Require(!terrain.FluidActive && terrain.GetVoxels(region).All(item => item.Value.FluidLevel == 1),
+                "30 Hz grants preserve the water volume and clear after settling");
+        } finally {
+            terrain.DiscardChanges();
+        }
+    }
+
     private static void FluidWorkCarryover(string path) {
         var workspace = new Workspace();
         var region = Box(0,0,0,7,0,7);
@@ -336,7 +399,7 @@ internal static class TerrainChecks {
             terrain.ScheduleFluidStep(workspace);
             terrain.ProcessFluidSlice(long.MaxValue); // Finish discovering the empty file.
             terrain.SetVoxels(region, Water(1));
-            Require(!terrain.HasScheduledFluidWork, "new work is granted at the 10 Hz boundary");
+            Require(!terrain.HasScheduledFluidWork, "new work is granted at the fluid period boundary");
             terrain.ScheduleFluidStep(workspace);
             Require(terrain.PendingFluidVisits == 64, "a period grants one visit per active cell");
             terrain.ProcessFluidSlice(long.MinValue);

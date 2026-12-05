@@ -4,7 +4,7 @@ using System.IO.Compression;
 namespace Recubin;
 
 internal sealed class TerrainStore : IDisposable {
-    internal const int CacheLimit = 64;
+    internal const int CacheLimit = 128;
     private const int FormatVersion = 1;
     private const int ApplicationId = 1380144206;
     private const int CellBytes = 22;
@@ -181,6 +181,7 @@ internal sealed class TerrainStore : IDisposable {
     }
 
     internal void Stage(VoxelCoord key, TerrainChunk chunk) {
+        chunk.InvalidateFluidOccupancy();
         bool populated = false;
         int flags = 0;
         foreach (TerrainCell cell in chunk.Cells) {
@@ -189,6 +190,16 @@ internal sealed class TerrainStore : IDisposable {
             if (cell.Amount != 0) flags |= 2;
             if (flags == 3) break;
         }
+        Stage(key, chunk, flags, populated);
+    }
+
+    internal void StageFluid(VoxelCoord key, TerrainChunk chunk) {
+        var occupancy = chunk.GetFluidOccupancy();
+        int flags = (occupancy.Solid ? 1 : 0) | (occupancy.WetCells != 0 ? 2 : 0);
+        Stage(key, chunk, flags, occupancy.HasDryData || occupancy.WetCells != 0);
+    }
+
+    private void Stage(VoxelCoord key, TerrainChunk chunk, int flags, bool populated) {
         var dirty = new DirtyChunk(populated ? chunk : TerrainChunk.Empty, flags, populated);
         Remember(key, dirty.Chunk);
         dirtyChunks[key] = dirty;

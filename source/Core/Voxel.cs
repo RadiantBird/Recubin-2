@@ -59,6 +59,35 @@ internal sealed class TerrainChunk {
     private TerrainChunk(TerrainCell[] cells) => Cells = cells;
     internal TerrainChunk Copy() => new((TerrainCell[])Cells.Clone());
 
+    internal readonly record struct FluidOccupancy(int WetCells, bool Solid, bool HasDryData);
+    private FluidOccupancy? occupancy;
+
+    internal FluidOccupancy GetFluidOccupancy() {
+        if (occupancy is { } existing) return existing;
+        int wet = 0;
+        bool solid = false, dryData = false;
+        foreach (var cell in Cells) {
+            if (cell.Amount > 0) wet++;
+            solid |= cell.Density > 0;
+            dryData |= cell.Density != -1 || cell.Material != TerrainMaterial.None ||
+                cell.Color.R != 0 || cell.Color.G != 0 || cell.Color.B != 0;
+        }
+        var value = new FluidOccupancy(wet, solid, dryData);
+        occupancy = value;
+        return value;
+    }
+
+    internal void InvalidateFluidOccupancy() => occupancy = null;
+
+    internal TerrainChunk CopyForFluid() => new((TerrainCell[])Cells.Clone()) { occupancy = GetFluidOccupancy() };
+
+    internal void SetFluidCell(int index, TerrainCell value) {
+        var current = GetFluidOccupancy();
+        int delta = (value.Amount > 0 ? 1 : 0) - (Cells[index].Amount > 0 ? 1 : 0);
+        Cells[index] = value;
+        occupancy = current with { WetCells = current.WetCells + delta };
+    }
+
     // Arithmetic shift performs floor division, including at negative chunk boundaries.
     internal static VoxelCoord Key(VoxelCoord cell) => new(cell.X >> 4, cell.Y >> 4, cell.Z >> 4);
     internal static VoxelCoord Start(VoxelCoord key) => new(key.X * Size, key.Y * Size, key.Z * Size);
