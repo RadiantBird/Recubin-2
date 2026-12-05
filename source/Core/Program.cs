@@ -13,41 +13,52 @@ internal static class Program {
 
     internal static int Run(string[] args, CancellationToken cancellationToken) {
         try {
-            var scene = args.Length switch {
-                0 => new Application(),
-                1 => new FileManager().Load(args[0]),
-                _ => throw new ArgumentException("Usage: Recubin-2 [scene.rcbn]")
-            };
+            var (path, updateHz) = ParseArguments(args);
+            var scene = path == null ? new Application() : new FileManager().Load(path);
 
             cancellationToken.ThrowIfCancellationRequested();
             using var heartbeat = new Heartbeat();
             heartbeat.Pulse();
             scene.Scheduler.Begin();
             try {
-                var (workspace, camera, user) = args.Length == 0
-                    ? CreateDemo() : StartScene(scene, args[0], cancellationToken, heartbeat);
+                var (workspace, camera, user) = path == null
+                    ? CreateDemo() : StartScene(scene, path, cancellationToken, heartbeat);
                 cancellationToken.ThrowIfCancellationRequested();
                 using var physics = new PhysicsEngine(workspace);
                 using var renderer = new RenderEngine(workspace, camera);
-                renderer.init();
+                renderer.init(vsync: false);
                 if (SDL.GetMouseFocus() == renderer.Window) {
                     SDL.GetMouseState(out float x, out float y);
                     scene.Input.MousePosition = new Vector2(x, y);
                 }
 
-                ulong previousPhysicsTicks = SDL.GetTicks();
+                double updateInterval = 1.0 / updateHz;
+                const double drawInterval = 1.0 / 60;
+                var clock = Stopwatch.StartNew();
+                double nextUpdate = 0, nextDraw = 0;
                 while (!cancellationToken.IsCancellationRequested) {
                     heartbeat.Pulse();
-                    scene.Scheduler.BeginFrame();
-                    if (!renderer.pollEvents(scene.Input)) break;
-                    scene.Scheduler.Resume();
-                    ulong physicsTicks = SDL.GetTicks();
-                    user.UpdateCharacter(physics);
-                    physics.Update(MathF.Min((physicsTicks - previousPhysicsTicks) / 1000f, 0.1f));
-                    previousPhysicsTicks = physicsTicks;
-                    user.receiveContol(renderer.Window, physics);
-                    if (user.Camera != null) renderer.Camera = user.Camera;
-                    renderer.draw();
+                    double now = clock.Elapsed.TotalSeconds;
+                    if (now >= nextUpdate) {
+                        // Bound catch-up when the machine cannot sustain the requested rate.
+                        nextUpdate = Math.Max(nextUpdate + updateInterval, now - 0.1);
+                        scene.Scheduler.BeginFrame();
+                        if (!renderer.pollEvents(scene.Input)) break;
+                        scene.Scheduler.Resume();
+                        user.UpdateCharacter(physics);
+                        physics.Update(PhysicsEngine.StepDuration);
+                        user.receiveContol(renderer.Window, physics);
+                        if (user.Camera != null) renderer.Camera = user.Camera;
+                    }
+
+                    now = clock.Elapsed.TotalSeconds;
+                    if (now >= nextDraw) {
+                        // Skip missed presentations instead of drawing several frames back to back.
+                        nextDraw += (Math.Floor((now - nextDraw) / drawInterval) + 1) * drawInterval;
+                        renderer.draw();
+                    }
+                    double delay = Math.Min(nextUpdate, nextDraw) - clock.Elapsed.TotalSeconds;
+                    if (delay > 0) SDL.DelayPrecise((ulong)(delay * 1_000_000_000));
                 }
                 return 0;
             }
@@ -62,6 +73,27 @@ internal static class Program {
             Console.Error.WriteLine(ex);
             return 1;
         }
+    }
+
+    internal static (string? Path, int UpdateHz) ParseArguments(string[] args) {
+        const string usage = "Usage: Recubin-2 [scene.rcbn] [--hz <positive integer>]";
+        string? path = null;
+        int? updateHz = null;
+        for (int i = 0; i < args.Length; i++) {
+            if (args[i] == "--hz") {
+                if (updateHz != null || ++i >= args.Length ||
+                    !int.TryParse(args[i], System.Globalization.NumberStyles.None,
+                        System.Globalization.CultureInfo.InvariantCulture, out int value) || value <= 0) {
+                    throw new ArgumentException(usage);
+                }
+                updateHz = value;
+            } else if (path == null && !args[i].StartsWith("--", StringComparison.Ordinal)) {
+                path = args[i];
+            } else {
+                throw new ArgumentException(usage);
+            }
+        }
+        return (path, updateHz ?? 60);
     }
 
     private static void StopSources(SourceScheduler scheduler, Heartbeat heartbeat) {

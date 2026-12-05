@@ -12,6 +12,7 @@ internal static class TerrainChecks {
         var directory = Directory.CreateTempSubdirectory("recubin-terrain-");
         try {
             Storage(Path.Combine(directory.FullName,"storage.sterrain"));
+            FrontierRollback(Path.Combine(directory.FullName,"frontier.sterrain"));
             MeshAndPhysics(Path.Combine(directory.FullName,"physics.sterrain"),render);
             foreach (Vector3? gravity in new Vector3?[]{null,new(1,-1,0),Vector3.Zero}) {
                 Fluid(Path.Combine(directory.FullName,$"water-{Guid.NewGuid():N}.sterrain"),gravity);
@@ -61,6 +62,28 @@ internal static class TerrainChecks {
         } finally {
             tank.DiscardChanges();
         }
+    }
+
+    private static void FrontierRollback(string path) {
+        TerrainStore.Create(path, 1, null);
+        using var store = new TerrainStore(path);
+        VoxelCoord left = new(-1, 0, 0), right = new(16, 0, 0), added = new(32, 0, 0);
+        store.AtomicEdit(() => {
+            store.Activate(left);
+            store.Activate(right);
+            store.Activate(left);
+        });
+        Throws<IOException>(() => store.AtomicEdit(() => {
+            Require(store.PopActiveCells(1).SequenceEqual(new[] { left }), "queue starts in activation order");
+            store.Activate(left);
+            store.Activate(added);
+            Require(store.PopActiveCells(2).SequenceEqual(new[] { right, left }), "popped cell can rejoin the tail");
+            throw new IOException("Simulated terrain edit failure.");
+        }));
+        store.AtomicEdit(() => {
+            Require(store.PopActiveCells(4).SequenceEqual(new[] { left, right }), "rollback restores queue order and removes new work");
+        });
+        Require(!store.HasActiveCells, "frontier drains across chunk boundaries");
     }
 
     private static void Storage(string path) {

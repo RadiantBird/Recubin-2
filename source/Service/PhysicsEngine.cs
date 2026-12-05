@@ -10,7 +10,7 @@ namespace Recubin;
 
 internal partial class PhysicsEngine : Service, IDisposable {
     private const float StudsPerMeter = 20f;
-    private const float StepDuration = 1f / 60f;
+    internal const float StepDuration = 1f / 60f;
     private readonly Workspace workspace;
     private readonly BufferPool pool = new();
     private readonly Simulation simulation;

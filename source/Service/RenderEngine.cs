@@ -118,7 +118,9 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
         }
     }
 
-    public void init() {
+    private uint windowResetFlags;
+
+    public void init(bool vsync = true) {
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) {
             throw new PlatformNotSupportedException("The SDL3/bgfx window integration supports Windows and Linux.");
         }
@@ -137,7 +139,8 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
         ConfigureNativeWindow(ref settings);
         settings.SwapChain.Width = (uint)width;
         settings.SwapChain.Height = (uint)height;
-        settings.Reset = (uint)ResetFlags.Vsync;
+        windowResetFlags = vsync ? (uint)ResetFlags.Vsync : 0;
+        settings.Reset = windowResetFlags;
         InitializeGraphics(settings, 0x303080ff);
     }
 
@@ -189,16 +192,13 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
             swapChain.Width = (uint)width;
             swapChain.Height = (uint)height;
             var updatedSwapChain = swapChain;
-            Graphics.Reset((uint)ResetFlags.Vsync, &updatedSwapChain);
+            Graphics.Reset(windowResetFlags, &updatedSwapChain);
         }
         return true;
     }
 
     public void draw() {
-        if (!drawable) {
-            SDL.Delay(16);
-            return;
-        }
+        if (!drawable) return;
         DrawScene((ushort)swapChain.Width, (ushort)swapChain.Height, preserveAlpha: false);
         Graphics.Frame(0);
     }

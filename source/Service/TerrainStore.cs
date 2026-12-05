@@ -1,3 +1,4 @@
+using System.Collections;
 using Microsoft.Data.Sqlite;
 using System.IO.Compression;
 
@@ -35,7 +36,6 @@ internal sealed class TerrainStore : IDisposable {
 
     private const string TempTables = """
         PRAGMA temp_store=FILE;
-        CREATE TEMP TABLE active_cells (id INTEGER PRIMARY KEY, x INTEGER, y INTEGER, z INTEGER, UNIQUE(x,y,z));
         CREATE TEMP TABLE edits (id INTEGER PRIMARY KEY, x INTEGER, y INTEGER, z INTEGER, flags INTEGER NOT NULL, data BLOB,
             UNIQUE(x,y,z));
         CREATE VIRTUAL TABLE temp.edit_bounds USING rtree_i32(id,min_x,max_x,min_y,max_y,min_z,max_z);
@@ -247,37 +247,65 @@ internal sealed class TerrainStore : IDisposable {
         command.ExecuteNonQuery();
     }
 
-    internal bool HasActiveCells => (long)Scalar("SELECT EXISTS(SELECT 1 FROM active_cells)")! != 0;
+    private sealed class ActiveChunk {
+        internal readonly BitArray Cells = new(TerrainChunk.CellCount);
+        internal int Count;
+    }
 
-    internal void ClearActiveCells() => Execute("DELETE FROM active_cells");
+    private readonly Queue<VoxelCoord> activeCells = new();
+    private readonly Dictionary<VoxelCoord, ActiveChunk> activeChunks = new();
+    private readonly List<VoxelCoord> poppedDuringEdit = new(512);
+
+    internal bool HasActiveCells => activeCells.Count != 0;
+
+    internal void ClearActiveCells() {
+        activeCells.Clear();
+        activeChunks.Clear();
+    }
 
     internal void Activate(VoxelCoord cell) {
-        using var command = Command("INSERT OR IGNORE INTO active_cells(x,y,z) VALUES($x,$y,$z)");
-        Bind(command, cell);
-        command.ExecuteNonQuery();
+        var key = TerrainChunk.Key(cell);
+        if (!activeChunks.TryGetValue(key, out var chunk)) activeChunks.Add(key, chunk = new ActiveChunk());
+        int index = TerrainChunk.Index(cell);
+        if (chunk.Cells[index]) return;
+        chunk.Cells[index] = true;
+        chunk.Count++;
+        activeCells.Enqueue(cell);
     }
 
     internal List<VoxelCoord> PopActiveCells(int count) {
-        using var command = Command("SELECT id,x,y,z FROM active_cells ORDER BY id LIMIT $count");
-        command.Parameters.AddWithValue("$count", count);
-        var result = new List<VoxelCoord>();
-        long last = 0;
-        using (var rows = command.ExecuteReader()) {
-            while (rows.Read()) {
-                last = rows.GetInt64(0);
-                result.Add(new(rows.GetInt32(1),rows.GetInt32(2),rows.GetInt32(3)));
-            }
+        var result = new List<VoxelCoord>(Math.Min(count, activeCells.Count));
+        while (result.Count < count && activeCells.TryDequeue(out var cell)) {
+            var key = TerrainChunk.Key(cell);
+            var chunk = activeChunks[key];
+            chunk.Cells[TerrainChunk.Index(cell)] = false;
+            if (--chunk.Count == 0) activeChunks.Remove(key);
+            result.Add(cell);
         }
-        using var delete = Command("DELETE FROM active_cells WHERE id<=$last");
-        delete.Parameters.AddWithValue("$last", last);
-        delete.ExecuteNonQuery();
+        poppedDuringEdit.AddRange(result);
         return result;
     }
 
-    internal void AtomicEdit(Action action) => InTransaction(deferred: true, () => {
-        CheckRevision();
-        action();
-    });
+    internal void AtomicEdit(Action action) {
+        int originalCount = activeCells.Count;
+        try {
+            InTransaction(deferred: true, () => {
+                CheckRevision();
+                action();
+            });
+        } catch {
+            // New entries always go to the tail. Restore only work present before the edit,
+            // including cells already popped, so a failed SQLite write can be retried.
+            int popped = Math.Min(originalCount, poppedDuringEdit.Count);
+            var remaining = activeCells.Take(originalCount - popped).ToArray();
+            ClearActiveCells();
+            for (int i = 0; i < popped; i++) Activate(poppedDuringEdit[i]);
+            foreach (var cell in remaining) Activate(cell);
+            throw;
+        } finally {
+            poppedDuringEdit.Clear();
+        }
+    }
 
     internal void Save() {
         bool changed = false;
