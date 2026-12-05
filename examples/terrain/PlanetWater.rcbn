@@ -1,0 +1,27 @@
+recubin:
+  type: scene
+  version: 2
+Application:
+  Children:
+    - ClassName: Camera
+      Properties:
+        Position: [0, 29, 45]
+        Rotation: [-0.198339, 0, 0, 0.980133]
+        MoveSpeed: 12
+    - ClassName: Workspace
+      Properties:
+        Gravity: [0, 0, 0]
+      Children:
+        - ClassName: DirectionalLight
+          Name: Sun
+          Properties:
+            Direction: [-1, -2, -1]
+        - ClassName: SmoothTerrain
+          Name: RockPlanet
+          Properties:
+            FilePath: ../../Assets/PlanetWater.sterrain
+            FluidGravityCenter: [0, 0, 0]
+        - ClassName: Source
+          Name: DropPlanetWaterOnSpace
+          Properties:
+            FilePath: DropPlanetWaterOnSpace.cs

@@ -268,7 +268,7 @@ internal static class TerrainChecks {
         public override long GetTimestamp() => Milliseconds;
     }
 
-    private static byte[] CaptureComplete(RenderEngine renderer) {
+    internal static byte[] CaptureComplete(RenderEngine renderer) {
         for (int frame = 0; frame < 16; frame++) {
             byte[] pixels = Capture(renderer);
             if (!renderer.TerrainUploadPending) return pixels;

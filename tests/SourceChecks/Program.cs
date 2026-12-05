@@ -3,6 +3,14 @@ using Recubin;
 
 if (args is ["--heartbeat-stall"]) return WatchmanChecks.RunChild(stall: true);
 if (args is ["--heartbeat-healthy"]) return WatchmanChecks.RunChild(stall: false);
+if (args is ["--write-planet-water-fixture", var planetAsset]) {
+    PlanetWaterChecks.WriteFixture(Path.GetFullPath(planetAsset));
+    return 0;
+}
+if (args is ["--planet-water"] or ["--planet-water-render"]) {
+    PlanetWaterChecks.Run(render: args[0] == "--planet-water-render");
+    return 0;
+}
 if (args is ["--write-dam-fixture", var assetPath]) {
     DamBenchmark.WriteFixture(Path.GetFullPath(assetPath));
     return 0;

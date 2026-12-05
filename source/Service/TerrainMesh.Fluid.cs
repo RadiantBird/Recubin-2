@@ -10,24 +10,80 @@ internal static partial class TerrainMesher {
     private static readonly int[][] LiquidFaces = [[1,3,7,5],[0,4,6,2],[2,6,7,3],[0,1,5,4],[4,5,7,6],[0,2,3,1]];
 
     internal static TerrainMesh Fluid(SmoothTerrain terrain, VoxelCoord key, Vector3 down) {
+        const int maxWorkers = 4, cellsPerWorker = 256;
+        var chunk = terrain.ReadChunk(key);
+        int count = chunk.GetFluidOccupancy().WetCells;
+        if (count == 0) return TerrainMesh.Empty;
+
+        var wet = new int[count];
+        int next = 0;
+        int borderFaces = 0;
+        int last = TerrainChunk.Size - 1;
+        for (int index = 0; index < chunk.Cells.Length; index++) {
+            if (chunk.Cells[index].Amount == 0) continue;
+            wet[next++] = index;
+            var local = TerrainChunk.CellAt(default,index);
+            if (local.X == last) borderFaces |= 1 << 0;
+            if (local.X == 0) borderFaces |= 1 << 1;
+            if (local.Y == last) borderFaces |= 1 << 2;
+            if (local.Y == 0) borderFaces |= 1 << 3;
+            if (local.Z == last) borderFaces |= 1 << 4;
+            if (local.Z == 0) borderFaces |= 1 << 5;
+        }
+
+        // Prefetch on the game thread. Workers only read cell arrays and finish before the next edit.
+        var border = new TerrainCell[]?[SmoothTerrain.Neighbors.Length];
+        var start = TerrainChunk.Start(key);
+        for (int side = 0; side < border.Length; side++) {
+            if ((borderFaces & (1 << side)) == 0) continue;
+            var direction = SmoothTerrain.Neighbors[side];
+            VoxelCoord edge = new(start.X + (direction.X > 0 ? last : 0),
+                start.Y + (direction.Y > 0 ? last : 0), start.Z + (direction.Z > 0 ? last : 0));
+            if (edge.TryOffset(direction,out var neighbor)) border[side] = terrain.ReadChunk(TerrainChunk.Key(neighbor)).Cells;
+        }
+
+        var gravityCenter = terrain.FluidCenterInCells;
+        int workers = Math.Min(Math.Min(maxWorkers,Environment.ProcessorCount),count / cellsPerWorker);
+        if (workers < 2 || (down == Vector3.Zero && gravityCenter == null))
+            return BuildFluidMesh(key,down,gravityCenter,chunk.Cells,border,wet);
+
+        var parts = new TerrainMesh[workers];
+        Parallel.For(0,workers,worker => {
+            int from = count * worker / workers;
+            int to = count * (worker + 1) / workers;
+            parts[worker] = BuildFluidMesh(key,down,gravityCenter,chunk.Cells,border,wet.AsSpan(from,to-from));
+        });
+
+        // Preserve the original cell order for transparent surfaces.
+        var vertices = new TerrainVertex[parts.Sum(part => part.Vertices.Length)];
+        var indices = new int[parts.Sum(part => part.Indices.Length)];
+        int vertexOffset = 0, indexOffset = 0;
+        foreach (var part in parts) {
+            part.Vertices.CopyTo(vertices,vertexOffset);
+            foreach (int index in part.Indices) indices[indexOffset++] = vertexOffset + index;
+            vertexOffset += part.Vertices.Length;
+        }
+        return indices.Length == 0 ? TerrainMesh.Empty : new(vertices,indices);
+    }
+
+    private static TerrainMesh BuildFluidMesh(VoxelCoord key, Vector3 down, FluidGravityPoint? gravityCenter, TerrainCell[] cells,
+        TerrainCell[]?[] border, ReadOnlySpan<int> wet) {
         var vertices = new List<TerrainVertex>();
         var indices = new List<int>();
-        TerrainChunk chunk = terrain.ReadChunk(key);
         VoxelCoord start = TerrainChunk.Start(key);
-        Vector3 up = -down;
-        bool floating = up == Vector3.Zero;
         var planes = new Dictionary<ushort,float>();
         var polygon = new List<Vector3>(8);
         var scratch = new List<Vector3>(8);
         var cap = new List<Vector3>(6);
 
-        for (int index=0;index<chunk.Cells.Length;index++) {
-            TerrainCell cell = chunk.Cells[index];
-            if (cell.Amount == 0) continue;
+        foreach (int index in wet) {
+            TerrainCell cell = cells[index];
             VoxelCoord coordinate = TerrainChunk.CellAt(start,index);
+            Vector3 up = UpAt(coordinate);
+            bool floating = up == Vector3.Zero;
             Vector3 offset = new(coordinate.X-start.X,coordinate.Y-start.Y,coordinate.Z-start.Z);
             float size = floating ? MathF.Cbrt(cell.Amount/(float)ushort.MaxValue) : 1;
-            float level = floating ? 0 : Height(cell.Amount);
+            float level = floating ? 0 : Height(up,cell.Amount);
             Vector3 tint = cell.Fluid == FluidType.Water ? new(0.18f,0.56f,0.92f) : new(0.62f,0.69f,0.72f);
 
             for (int side=0;side<LiquidFaces.Length;side++) {
@@ -37,11 +93,14 @@ internal static partial class TerrainMesher {
                 if (!floating && cell.Amount != ushort.MaxValue) Clip(polygon,scratch,up,level);
                 if (polygon.Count < 3) continue;
                 if (coordinate.TryOffset(SmoothTerrain.Neighbors[side],out var neighbor)) {
-                    TerrainCell other = terrain.ReadCell(neighbor);
+                    var neighborCells = TerrainChunk.Key(neighbor) == key ? cells : border[side]!;
+                    TerrainCell other = neighborCells[TerrainChunk.Index(neighbor)];
                     if (other.Density > 0 && size == 1) continue;
                     if (size == 1 && cell.Fluid == other.Fluid && other.Amount != 0) {
                         if (other.Amount == ushort.MaxValue) continue;
-                        if (!floating) Clip(polygon,scratch,-up,-(Height(other.Amount)+Vector3.Dot(up,normal)));
+                        Vector3 otherUp = UpAt(neighbor);
+                        if (otherUp != Vector3.Zero) Clip(polygon,scratch,-otherUp,
+                            -(Height(otherUp,other.Amount)+Vector3.Dot(otherUp,normal)));
                     }
                 }
                 Append(polygon,normal,offset,tint);
@@ -80,7 +139,10 @@ internal static partial class TerrainMesher {
             cap.Add(point);
         }
 
-        float Height(ushort amount) {
+        Vector3 UpAt(VoxelCoord cell) => gravityCenter is { } point ? -point.Direction(cell) : -down;
+
+        float Height(Vector3 up, ushort amount) {
+            if (gravityCenter.HasValue) return LiquidHeight(up,amount/(double)ushort.MaxValue);
             if (planes.TryGetValue(amount,out float existing)) return existing;
             float result = LiquidHeight(up,amount/(double)ushort.MaxValue);
             planes.Add(amount,result);

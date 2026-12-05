@@ -9,6 +9,7 @@ public sealed partial class SmoothTerrain : Resource {
     private TerrainStore? store;
     private Vector3 origin;
     private Vector3? fluidGravity;
+    private Vector3? fluidGravityCenter;
 
     public SmoothTerrain() => Name = nameof(SmoothTerrain);
 
@@ -18,6 +19,7 @@ public sealed partial class SmoothTerrain : Resource {
             ValidateVector(value);
             if (origin == value) return;
             origin = value;
+            if (FluidGravityCenter.HasValue) ResetFluid();
             ResetGeometry();
         }
     }
@@ -27,6 +29,26 @@ public sealed partial class SmoothTerrain : Resource {
         set {
             if (value is { } gravity) ValidateVector(gravity);
             fluidGravity = value;
+        }
+    }
+
+    public Vector3? FluidGravityCenter {
+        get => fluidGravityCenter;
+        set {
+            if (value is { } center) ValidateVector(center);
+            if (fluidGravityCenter == value) return;
+            fluidGravityCenter = value;
+            ResetFluid();
+            ResetGeometry();
+        }
+    }
+
+    internal FluidGravityPoint? FluidCenterInCells {
+        get {
+            if (FluidGravityCenter is not { } center) return null;
+            double size = CellSize;
+            return new((center.X - (double)Origin.X) / size, (center.Y - (double)Origin.Y) / size,
+                (center.Z - (double)Origin.Z) / size);
         }
     }
 

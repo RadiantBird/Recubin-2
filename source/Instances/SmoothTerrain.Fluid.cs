@@ -3,6 +3,19 @@ using System.Numerics;
 
 namespace Recubin;
 
+internal readonly record struct FluidGravityPoint(double X, double Y, double Z) {
+    internal double Distance(VoxelCoord cell) {
+        double x = X - cell.X, y = Y - cell.Y, z = Z - cell.Z;
+        return Math.Sqrt(x*x + y*y + z*z);
+    }
+
+    internal Vector3 Direction(VoxelCoord cell) {
+        double length = Distance(cell);
+        return length == 0 ? Vector3.Zero :
+            new((float)((X - cell.X) / length), (float)((Y - cell.Y) / length), (float)((Z - cell.Z) / length));
+    }
+}
+
 public sealed partial class SmoothTerrain {
     internal const int FluidUpdatesPerSecond = 30;
     internal const float FluidStep = 1f / FluidUpdatesPerSecond;
@@ -40,13 +53,16 @@ public sealed partial class SmoothTerrain {
     internal int ActiveFluidCells => Store.ActiveCellCount;
 
     internal bool HasScheduledFluidWork =>
-        lastGravity is { } down && down != Vector3.Zero && (pendingFluidVisits != 0 || seedWetChunks);
+        FluidGravityEnabled && (pendingFluidVisits != 0 || seedWetChunks);
 
     internal bool FluidActive => FilePath.Length != 0 && (seedWetChunks || Store.HasActiveCells);
 
-    internal bool HasRunningFluid => lastGravity is { } down && down != Vector3.Zero && FluidActive;
+    internal bool HasRunningFluid => FluidGravityEnabled && FluidActive;
+
+    private bool FluidGravityEnabled => lastGravity is { } down && (down != Vector3.Zero || FluidGravityCenter.HasValue);
 
     internal Vector3 FluidDown(Workspace workspace) {
+        if (FluidGravityCenter.HasValue) return Vector3.Zero;
         Vector3 gravity = FluidGravity ?? workspace.Gravity;
         float scale = MathF.Max(MathF.Abs(gravity.X),MathF.Max(MathF.Abs(gravity.Y),MathF.Abs(gravity.Z)));
         return scale > 0 && float.IsFinite(scale) ? Vector3.Normalize(gravity / scale) : Vector3.Zero;
@@ -93,10 +109,10 @@ public sealed partial class SmoothTerrain {
             fluidVisitTurn = 0;
             eligibleSliceNumber = 0;
             serialCostPerCell = parallelCostPerCell = 0;
-            seedWetChunks = down != Vector3.Zero;
             lastGravity = down;
+            seedWetChunks = FluidGravityEnabled;
         }
-        if (down == Vector3.Zero) {
+        if (!FluidGravityEnabled) {
             if (target.HasActiveCells) target.ClearActiveCells();
             return;
         }
@@ -108,6 +124,7 @@ public sealed partial class SmoothTerrain {
         if (!HasScheduledFluidWork) return;
         var target = Store;
         Vector3 down = lastGravity!.Value;
+        var center = FluidCenterInCells;
         VoxelBounds bounds = target.FluidBounds!.Value;
         long remaining = pendingFluidVisits;
         int turn = fluidVisitTurn;
@@ -245,17 +262,20 @@ public sealed partial class SmoothTerrain {
             VoxelCoord destination = default;
             TerrainCell targetCell = default;
             int best = 0;
+            double radius = center?.Distance(cell) ?? 0;
             for (int i = 0; i < Neighbors.Length; i++) {
                 if (!cell.TryOffset(Neighbors[i], out var neighbor) || !bounds.Contains(neighbor)) continue;
                 TerrainCell candidate = read(neighbor);
                 if (candidate.Density > 0 || (candidate.Amount != 0 && candidate.Fluid != source.Fluid)) continue;
+                // Radial distance supplies the same head with the opposite sign on the reverse edge.
+                int head = center is { } point ? (int)Math.Round((radius - point.Distance(neighbor)) * ushort.MaxValue) : heads[i];
                 int capacity = ushort.MaxValue - candidate.Amount;
                 int transfer = Math.Min(Math.Min(source.Amount, capacity),
-                    (source.Amount - candidate.Amount + heads[i]) / 2);
+                    (source.Amount - candidate.Amount + head) / 2);
                 if (transfer <= best) continue;
                 if (transfer < MinimumFluidTransfer) {
                     // A small amount can still drain under gravity. Only pause small equalization.
-                    bool drainsDownhill = heads[i] > 0 &&
+                    bool drainsDownhill = head > 0 &&
                         (candidate.Amount == 0 || transfer == source.Amount || transfer == capacity);
                     if (!drainsDownhill) continue;
                 }
