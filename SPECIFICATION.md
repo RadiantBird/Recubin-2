@@ -67,6 +67,15 @@
 - 環境光に、ツリー順で最大 8 個の有効な光源の拡散光を加算する。影を生成する各光源にシャドウマップを割り当て、点光源には 6 面を使う。GPU の上限とアトラス全体の 4096 ピクセル上限に収まるよう、面の解像度を 16〜2048 の範囲で制限する。`ShadowDistance` はカメラから影を適用する距離、`ShadowBias` は深度比較に加えるバイアス。半透明の Cube は影を受ける。影を落とすのは不透明な Cube。ツリーの走査は構成変更時に限り、光源の設定・座標や遮蔽物の移動は次の描画に反映する。
 - シーンファイルと Properties に Lighting、PointLight、SpotLight、DirectionalLight、Planet を登録する。光源の `Color`、`Brightness`、`Enabled`、`CastShadows` は平坦なプロパティとして扱う。Planet の光源色は `LightColor`。SpotLight と DirectionalLight の向きは `Direction: [x, y, z]` または `Rotation: [yaw, pitch]` で指定できる。保存時は `Direction` を使い、Spatial のクォータニオンは `CFrameRotation` に保存する。
 
+## SmoothTerrain
+
+- `SmoothTerrain` は `Resource` を継承し、最も近い Workspace に属する。グリッドの原点 `Origin` はワールド座標。整数のセル座標を密度サンプル位置とし、セル幅はデータ作成時に stud で指定する。既定値は 1 stud。
+- `GetVoxel` / `SetVoxel`、直方体・球の `GetVoxels` / `SetVoxels`、`Carve` / `Fill` / `SetMaterial` を提供する。直方体の上下限は両端を含む。球は中心セルからの距離で判定する。密度は −1〜1 で、正を固体とする。未作成セルは密度 −1、液量ゼロ。固体の材質・色と、液体の種類・充填量を独立して保持する。未定義の 16 ビット液体 ID はゲームが使用できる。
+- `SetUserData<T>` / `TryGetUserData<T>` / `RemoveUserData` はセルに疎な型付き JSON を保持する。スキーマ ID はゲームが付与する。保存前に指定した型で往復できることを検証し、シリアライズ失敗時は以前の値を維持する。
+- `.rcbn` には `FilePath`、`Origin`、`FluidGravity` を保存する。`Assets` 直下に置く `.sterrain` は SQLite 形式で、16³ セル単位の圧縮チャンク、座標索引、疎なユーザーデータを持つ。`CreateData` は新規ファイルを作成し、`Save` は保留中の編集だけを一括保存する。失敗や保存競合では編集を維持する。`DiscardChanges` で保留分を捨て、次のアクセスで開き直す。ファイル未割り当てでのデータ操作は例外。ファイル参照を変える前に編集を保存または破棄する。
+- 固体は Marching Tetrahedra と密度勾配でメッシュ化し、隣接チャンクでサンプルと境界を共有する。表示範囲内のチャンクを優先して生成し、遠くでは境界を保った簡略メッシュを描画する。固体は照明と影に参加し、液体は半透明で表示する。移動剛体の近傍には最高解像度の Bepu メッシュを静的形状として登録し、地形編集後は次の固定ステップ前に対象形状を更新する。
+- 液体はアセットで指定した閉じた範囲内を移動する。液量は 16 ビット整数で保持し、10 Hz の固定周期で活動セルを更新する。異なる液体は混ざらない。液体のあるセルを `Fill` で固体化する前に明示的に排水する。`FluidGravity` の `null` は Workspace の重力、ゼロは流動停止を表す。安定した液体は編集や重力変更まで休止する。エディターでは保存状態を描画し、流動は再生時に進む。
+
 ## シーンファイル (.rcbn v2)
 
 - `dotnet run -- scene.rcbn` でシーンを起動する。引数なしではデモを起動する。起動するシーンには `Application` 直下に一つの `Workspace` が必要。操作には直下の最初の `User` を使い、カメラはその `Camera` 参照、直下の最初の `Camera`、既定カメラの順に選ぶ。

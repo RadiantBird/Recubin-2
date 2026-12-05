@@ -3,6 +3,22 @@ using Recubin;
 
 if (args is ["--heartbeat-stall"]) return WatchmanChecks.RunChild(stall: true);
 if (args is ["--heartbeat-healthy"]) return WatchmanChecks.RunChild(stall: false);
+if (args is ["--write-dam-fixture", var assetPath]) {
+    DamBenchmark.WriteFixture(Path.GetFullPath(assetPath));
+    return 0;
+}
+if (args is ["--dam-benchmark"]) {
+    DamBenchmark.Run();
+    return 0;
+}
+if (args is ["--terrain"] or ["--terrain-render"]) {
+    TerrainChecks.Run(render: args[0] == "--terrain-render");
+    return 0;
+}
+if (args is ["--write-terrain-fixtures", var directory]) {
+    TerrainChecks.WriteFixtures(Path.GetFullPath(directory));
+    return 0;
+}
 if (args is ["--watchman"]) {
     WatchmanChecks.Run();
     return 0;

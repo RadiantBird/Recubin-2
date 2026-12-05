@@ -1,0 +1,24 @@
+recubin:
+  type: scene
+  version: 2
+Application:
+  Children:
+    - ClassName: Camera
+      Properties:
+        Position: [9, 47, 56]
+        Rotation: [-0.3420714444162323, 0, 0, 0.939673947130063]
+        MoveSpeed: 20
+    - ClassName: Workspace
+      Children:
+        - ClassName: DirectionalLight
+          Name: Sun
+          Properties:
+            Direction: [-1, -2, -1]
+        - ClassName: SmoothTerrain
+          Name: DamTerrain
+          Properties:
+            FilePath: ../../Assets/DamBreak.sterrain
+        - ClassName: Source
+          Name: BreakDamOnSpace
+          Properties:
+            FilePath: BreakDamOnSpace.cs

@@ -1,4 +1,4 @@
-$input v_normal, v_world
+$input v_normal, v_world, v_tint
 #include <bgfx_shader.sh>
 
 uniform vec4 u_color;
@@ -77,5 +77,5 @@ void main() {
         }
         illumination += color.rgb * (diffuse * color.a);
     }
-    gl_FragColor = vec4(u_color.rgb * illumination, u_color.a);
+    gl_FragColor = vec4(u_color.rgb * v_tint * illumination, u_color.a);
 }

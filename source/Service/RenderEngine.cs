@@ -33,6 +33,7 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
             if (node is Lighting settings) lighting ??= settings;
             if (node is Light or Planet) lightNodes.Add((Spatial)node);
             if (node is Planet planet) planets.Add(planet);
+            if (node is SmoothTerrain terrain) terrains.Add(terrain);
         }
         foreach (Instance child in node.Children.Values) RefreshScene(child, collectLighting);
     }
@@ -162,6 +163,7 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
         colorUniformInitialized = true;
         Graphics.SetViewMode(SceneView, ViewMode.Sequential);
         InitializeLighting(shaderBackend);
+        InitializeTerrain(shaderBackend);
     }
 
     internal bool pollEvents(ApplicationInput input) {
@@ -206,6 +208,7 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
             cubes.Clear();
             lightNodes.Clear();
             planets.Clear();
+            terrains.Clear();
             lighting = null;
             RefreshScene(workspace, collectLighting: true);
             cacheDirty = false;
@@ -215,27 +218,41 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
         var view = Camera.View;
         var projection = Camera.Projection;
         AdjustClipDepth(ref projection);
+        if (terrains.Count != 0 || terrainViews.Count != 0) PrepareTerrain();
         PrepareLighting();
         Graphics.SetViewTransform(SceneView, &view, &projection);
         Graphics.Touch(SceneView);
         DrawPlanets();
-        foreach (Cube cube in cubes.Where(cube => cube.Transparency == 0).Concat(cubes.Where(cube => cube.Transparency > 0 && cube.Transparency < 1).OrderByDescending(cube => Vector3.DistanceSquared(Camera.WorldPosition, cube.WorldPosition)))) {
-            BindMesh(cube.Shape, CubeTransform(cube));
-            BindLighting();
-            var color4 = new Color4(cube.Color.R, cube.Color.G, cube.Color.B, 1.0f - cube.Transparency);
-            Graphics.SetUniform(colorUniform, &color4, 1);
-            ulong state = (ulong)(StateFlags.WriteRgb | StateFlags.DepthTestLess | StateFlags.CullCw | StateFlags.Msaa);
-            if (!preserveAlpha) state |= (ulong)StateFlags.WriteA;
-            if (cube.Transparency == 0) {
-                state |= (ulong)StateFlags.WriteZ;
-            } else {
-                ulong src = (ulong)StateFlags.BlendSrcAlpha;
-                ulong dst = (ulong)StateFlags.BlendInvSrcAlpha;
-                state |= src | (dst << 4) | (src << 8) | (dst << 12);
-            }
-            Graphics.SetState(state, 0);
-            Graphics.Submit(SceneView, program, 0, 255);
+        foreach (var draw in opaqueTerrain) DrawTerrain(draw,preserveAlpha,transparent:false);
+        foreach (var cube in cubes) {
+            if (cube.Transparency == 0) DrawCube(cube,preserveAlpha);
         }
+
+        var transparentCubes = cubes.Where(cube => cube.Transparency > 0 && cube.Transparency < 1)
+            .Select(cube => (Cube:(Cube?)cube, Terrain:default(TerrainDraw), Distance:Vector3.DistanceSquared(Camera.WorldPosition,cube.WorldPosition)));
+        var transparentTerrain = visibleLiquids.Select(draw => (Cube:(Cube?)null,Terrain:draw,Distance:draw.DistanceSquared));
+        foreach (var item in transparentCubes.Concat(transparentTerrain).OrderByDescending(item => item.Distance)) {
+            if (item.Cube is { } cube) DrawCube(cube,preserveAlpha);
+            else DrawTerrain(item.Terrain,preserveAlpha,transparent:true);
+        }
+    }
+
+    private void DrawCube(Cube cube, bool preserveAlpha) {
+        BindMesh(cube.Shape,CubeTransform(cube));
+        BindLighting();
+        var color = new Color4(cube.Color.R,cube.Color.G,cube.Color.B,1f-cube.Transparency);
+        Graphics.SetUniform(colorUniform,&color,1);
+        Graphics.SetState(SceneState(preserveAlpha,cube.Transparency > 0),0);
+        Graphics.Submit(SceneView,program,0,255);
+    }
+
+    private static ulong SceneState(bool preserveAlpha, bool transparent) {
+        ulong state = (ulong)(StateFlags.WriteRgb | StateFlags.DepthTestLess | StateFlags.CullCw | StateFlags.Msaa);
+        if (!preserveAlpha) state |= (ulong)StateFlags.WriteA;
+        if (!transparent) return state | (ulong)StateFlags.WriteZ;
+        ulong src = (ulong)StateFlags.BlendSrcAlpha;
+        ulong dst = (ulong)StateFlags.BlendInvSrcAlpha;
+        return state | src | (dst << 4) | (src << 8) | (dst << 12);
     }
 
     private void AdjustClipDepth(ref Matrix4x4 projection) {
@@ -266,6 +283,7 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
         try {
             if (bgfxInitialized) {
                 ReleaseEditorTarget();
+                FreeTerrain();
                 ReleaseLighting();
                 foreach (var mesh in meshes.Values) {
                     Graphics.DestroyVertexBuffer(mesh.Vertex);

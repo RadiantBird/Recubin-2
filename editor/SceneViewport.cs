@@ -297,6 +297,7 @@ internal sealed class SceneViewport : Grid, IDisposable {
                 if (cpu!.PollReadback() is not { } result) return;
                 readbackPending = false;
                 PublishBitmap(result.Pixels, result.Width, result.Height, result.Flip);
+                needsFrame |= cpu.TerrainUploadPending;
             }
 
             if (!needsFrame || Bounds.Width <= 0 || Bounds.Height <= 0) {

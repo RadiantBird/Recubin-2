@@ -1,0 +1,353 @@
+using Microsoft.Data.Sqlite;
+using System.IO.Compression;
+
+namespace Recubin;
+
+internal sealed class TerrainStore : IDisposable {
+    internal const int CacheLimit = 64;
+    private const int FormatVersion = 1;
+    private const int ApplicationId = 1380144206;
+    private const int CellBytes = 22;
+    private readonly SqliteConnection connection;
+    private readonly Dictionary<VoxelCoord, LinkedListNode<(VoxelCoord Key, TerrainChunk Chunk)>> cache = new();
+    private readonly LinkedList<(VoxelCoord Key, TerrainChunk Chunk)> lru = new();
+    private SqliteTransaction? transaction;
+    private long revision;
+    internal float CellSize { get; }
+    internal VoxelBounds? FluidBounds { get; }
+    internal int CachedChunks => cache.Count;
+    internal bool Dirty => (long)Scalar("SELECT EXISTS(SELECT 1 FROM edits) OR EXISTS(SELECT 1 FROM user_edits)")! != 0;
+
+    private const string MainTables = """
+        CREATE TABLE metadata (id INTEGER PRIMARY KEY CHECK (id=1), revision INTEGER NOT NULL,
+            cell_size REAL NOT NULL, min_x INTEGER, min_y INTEGER, min_z INTEGER, max_x INTEGER, max_y INTEGER, max_z INTEGER);
+        CREATE TABLE chunks (id INTEGER PRIMARY KEY, x INTEGER NOT NULL, y INTEGER NOT NULL, z INTEGER NOT NULL,
+            flags INTEGER NOT NULL, data BLOB NOT NULL, UNIQUE(x,y,z));
+        CREATE VIRTUAL TABLE chunk_bounds USING rtree_i32(id,min_x,max_x,min_y,max_y,min_z,max_z);
+        CREATE TRIGGER index_chunk AFTER INSERT ON chunks BEGIN
+            INSERT INTO chunk_bounds VALUES(new.id,new.x,new.x,new.y,new.y,new.z,new.z);
+        END;
+        CREATE TRIGGER unindex_chunk AFTER DELETE ON chunks BEGIN DELETE FROM chunk_bounds WHERE id=old.id; END;
+        CREATE INDEX wet_chunks ON chunks(x,y,z) WHERE (flags & 2) != 0;
+        CREATE TABLE user_data (x INTEGER, y INTEGER, z INTEGER, schema TEXT NOT NULL, json BLOB NOT NULL,
+            PRIMARY KEY(x,y,z)) WITHOUT ROWID;
+        """;
+
+    private const string TempTables = """
+        PRAGMA temp_store=FILE;
+        CREATE TEMP TABLE active_cells (id INTEGER PRIMARY KEY, x INTEGER, y INTEGER, z INTEGER, UNIQUE(x,y,z));
+        CREATE TEMP TABLE edits (id INTEGER PRIMARY KEY, x INTEGER, y INTEGER, z INTEGER, flags INTEGER NOT NULL, data BLOB,
+            UNIQUE(x,y,z));
+        CREATE VIRTUAL TABLE temp.edit_bounds USING rtree_i32(id,min_x,max_x,min_y,max_y,min_z,max_z);
+        CREATE TEMP TRIGGER index_edit AFTER INSERT ON edits BEGIN
+            INSERT INTO edit_bounds VALUES(new.id,new.x,new.x,new.y,new.y,new.z,new.z);
+        END;
+        CREATE TEMP TRIGGER unindex_edit AFTER DELETE ON edits BEGIN DELETE FROM edit_bounds WHERE id=old.id; END;
+        CREATE INDEX temp.wet_edits ON edits(x,y,z) WHERE (flags & 2) != 0;
+        CREATE TEMP TABLE user_edits (x INTEGER, y INTEGER, z INTEGER, schema TEXT, json BLOB,
+            PRIMARY KEY(x,y,z)) WITHOUT ROWID;
+        """;
+
+    internal static void Create(string path, float cellSize, VoxelBounds? bounds) {
+        using (new FileStream(path, FileMode.CreateNew)) { }
+        try {
+            using var db = Open(path);
+            using var tx = db.BeginTransaction();
+            using var command = db.CreateCommand();
+            command.Transaction = tx;
+            command.CommandText = $"PRAGMA application_id={ApplicationId}; PRAGMA user_version={FormatVersion};\n" +
+                MainTables + "\nINSERT INTO metadata VALUES(1,0,$size,$ax,$ay,$az,$bx,$by,$bz);";
+            command.Parameters.AddWithValue("$size", cellSize);
+            BindBounds(command, bounds);
+            command.ExecuteNonQuery();
+            tx.Commit();
+        } catch {
+            File.Delete(path);
+            throw;
+        }
+    }
+
+    internal TerrainStore(string path) {
+        connection = Open(path);
+        try {
+            if ((long)Scalar("PRAGMA application_id")! != ApplicationId || (long)Scalar("PRAGMA user_version")! != FormatVersion) {
+                throw new InvalidDataException("Unsupported .sterrain file format.");
+            }
+            using (var command = Command("SELECT * FROM metadata WHERE id=1"))
+            using (var row = command.ExecuteReader()) {
+                if (!row.Read()) throw new InvalidDataException("Terrain metadata is missing.");
+                revision = row.GetInt64(1);
+                CellSize = row.GetFloat(2);
+                if (!float.IsFinite(CellSize) || CellSize <= 0) throw new InvalidDataException("Invalid terrain cell size.");
+                if (!row.IsDBNull(3)) FluidBounds = new(new(row.GetInt32(3),row.GetInt32(4),row.GetInt32(5)),
+                    new(row.GetInt32(6),row.GetInt32(7),row.GetInt32(8)));
+            }
+            Execute(TempTables);
+        } catch {
+            connection.Dispose();
+            throw;
+        }
+    }
+
+    private static SqliteConnection Open(string path) {
+        var db = new SqliteConnection(new SqliteConnectionStringBuilder {
+            DataSource = path, Mode = SqliteOpenMode.ReadWrite, Pooling = false, DefaultTimeout = 3
+        }.ToString());
+        try {
+            db.Open();
+            return db;
+        } catch {
+            db.Dispose();
+            throw;
+        }
+    }
+
+    private SqliteCommand Command(string sql) {
+        var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = sql;
+        return command;
+    }
+
+    private object? Scalar(string sql) {
+        using var command = Command(sql);
+        return command.ExecuteScalar();
+    }
+
+    private int Execute(string sql) {
+        using var command = Command(sql);
+        return command.ExecuteNonQuery();
+    }
+
+    private static void Bind(SqliteCommand command, VoxelCoord key) {
+        command.Parameters.AddWithValue("$x", key.X);
+        command.Parameters.AddWithValue("$y", key.Y);
+        command.Parameters.AddWithValue("$z", key.Z);
+    }
+
+    private static void BindBounds(SqliteCommand command, VoxelBounds? bounds) {
+        command.Parameters.AddWithValue("$ax", (object?)bounds?.Min.X ?? DBNull.Value);
+        command.Parameters.AddWithValue("$ay", (object?)bounds?.Min.Y ?? DBNull.Value);
+        command.Parameters.AddWithValue("$az", (object?)bounds?.Min.Z ?? DBNull.Value);
+        command.Parameters.AddWithValue("$bx", (object?)bounds?.Max.X ?? DBNull.Value);
+        command.Parameters.AddWithValue("$by", (object?)bounds?.Max.Y ?? DBNull.Value);
+        command.Parameters.AddWithValue("$bz", (object?)bounds?.Max.Z ?? DBNull.Value);
+    }
+
+    private void CheckRevision() {
+        if ((long)Scalar("SELECT revision FROM metadata WHERE id=1")! != revision) {
+            throw new InvalidOperationException("The terrain file changed. Reopen it or explicitly discard the current edits before continuing.");
+        }
+    }
+
+    internal TerrainChunk Read(VoxelCoord key) {
+        if (cache.TryGetValue(key, out var node)) {
+            lru.Remove(node);
+            lru.AddFirst(node);
+            return node.Value.Chunk;
+        }
+        using var command = Command("""
+            SELECT revision,(
+                SELECT data FROM edits WHERE x=$x AND y=$y AND z=$z
+                UNION ALL SELECT data FROM chunks WHERE x=$x AND y=$y AND z=$z LIMIT 1
+            ) FROM metadata WHERE id=1
+            """);
+        Bind(command, key);
+        using var row = command.ExecuteReader();
+        if (!row.Read() || row.GetInt64(0) != revision) {
+            throw new InvalidOperationException("The terrain file changed. Reopen it or explicitly discard the current edits before continuing.");
+        }
+        var chunk = row.IsDBNull(1) ? TerrainChunk.Empty : Decode((byte[])row.GetValue(1));
+        Remember(key, chunk);
+        return chunk;
+    }
+
+    private void Remember(VoxelCoord key, TerrainChunk chunk) {
+        if (cache.Remove(key, out var previous)) lru.Remove(previous);
+        cache.Add(key, lru.AddFirst((key, chunk)));
+        if (cache.Count <= CacheLimit) return;
+        cache.Remove(lru.Last!.Value.Key);
+        lru.RemoveLast();
+    }
+
+    internal void Stage(VoxelCoord key, TerrainChunk chunk) {
+        bool populated = false;
+        int flags = 0;
+        foreach (TerrainCell cell in chunk.Cells) {
+            populated |= cell != TerrainCell.Empty;
+            if (cell.Density > 0) flags |= 1;
+            if (cell.Amount != 0) flags |= 2;
+        }
+        using var command = Command("""
+            INSERT INTO edits(x,y,z,flags,data) VALUES($x,$y,$z,$flags,$data)
+            ON CONFLICT(x,y,z) DO UPDATE SET flags=excluded.flags,data=excluded.data
+            """);
+        Bind(command, key);
+        command.Parameters.AddWithValue("$flags", flags);
+        command.Parameters.AddWithValue("$data", populated ? Encode(chunk) : DBNull.Value);
+        command.ExecuteNonQuery();
+        Remember(key, populated ? chunk : TerrainChunk.Empty);
+    }
+
+    internal List<VoxelCoord> Find(VoxelBounds bounds, int flags) {
+        CheckRevision();
+        using var command = Command("""
+            SELECT c.x,c.y,c.z FROM chunk_bounds b JOIN chunks c ON c.id=b.id
+            WHERE b.min_x BETWEEN $ax AND $bx AND b.min_y BETWEEN $ay AND $by AND b.min_z BETWEEN $az AND $bz
+                AND (c.flags & $flags)!=0
+                AND NOT EXISTS(SELECT 1 FROM edits e WHERE (e.x,e.y,e.z)=(c.x,c.y,c.z))
+            UNION ALL
+            SELECT e.x,e.y,e.z FROM edit_bounds b JOIN edits e ON e.id=b.id
+            WHERE b.min_x BETWEEN $ax AND $bx AND b.min_y BETWEEN $ay AND $by AND b.min_z BETWEEN $az AND $bz
+                AND (e.flags & $flags)!=0
+            """);
+        BindBounds(command, bounds);
+        command.Parameters.AddWithValue("$flags", flags);
+        using var rows = command.ExecuteReader();
+        var keys = new List<VoxelCoord>();
+        while (rows.Read()) keys.Add(new(rows.GetInt32(0), rows.GetInt32(1), rows.GetInt32(2)));
+        return keys;
+    }
+
+    internal List<VoxelCoord> NextWetChunks(VoxelCoord after, int count) {
+        CheckRevision();
+        using var command = Command("""
+            SELECT x,y,z FROM (
+                SELECT x,y,z FROM chunks c WHERE (flags & 2)!=0 AND (x,y,z)>($x,$y,$z)
+                    AND NOT EXISTS(SELECT 1 FROM edits e WHERE (e.x,e.y,e.z)=(c.x,c.y,c.z))
+                UNION ALL
+                SELECT x,y,z FROM edits WHERE (flags & 2)!=0 AND (x,y,z)>($x,$y,$z)
+            ) ORDER BY x,y,z LIMIT $count
+            """);
+        Bind(command, after);
+        command.Parameters.AddWithValue("$count", count);
+        using var rows = command.ExecuteReader();
+        var keys = new List<VoxelCoord>();
+        while (rows.Read()) keys.Add(new(rows.GetInt32(0), rows.GetInt32(1), rows.GetInt32(2)));
+        return keys;
+    }
+
+    internal (string Schema, byte[] Json)? ReadUser(VoxelCoord cell) {
+        CheckRevision();
+        using var command = Command("""
+            SELECT schema,json FROM user_edits WHERE x=$x AND y=$y AND z=$z
+            UNION ALL SELECT schema,json FROM user_data WHERE x=$x AND y=$y AND z=$z LIMIT 1
+            """);
+        Bind(command, cell);
+        using var row = command.ExecuteReader();
+        return row.Read() && !row.IsDBNull(0) ? (row.GetString(0), (byte[])row.GetValue(1)) : null;
+    }
+
+    internal void StageUser(VoxelCoord cell, string? schema, byte[]? json) {
+        CheckRevision();
+        using var command = Command("INSERT OR REPLACE INTO user_edits VALUES($x,$y,$z,$schema,$json)");
+        Bind(command, cell);
+        command.Parameters.AddWithValue("$schema", (object?)schema ?? DBNull.Value);
+        command.Parameters.AddWithValue("$json", (object?)json ?? DBNull.Value);
+        command.ExecuteNonQuery();
+    }
+
+    internal bool HasActiveCells => (long)Scalar("SELECT EXISTS(SELECT 1 FROM active_cells)")! != 0;
+
+    internal void ClearActiveCells() => Execute("DELETE FROM active_cells");
+
+    internal void Activate(VoxelCoord cell) {
+        using var command = Command("INSERT OR IGNORE INTO active_cells(x,y,z) VALUES($x,$y,$z)");
+        Bind(command, cell);
+        command.ExecuteNonQuery();
+    }
+
+    internal List<VoxelCoord> PopActiveCells(int count) {
+        using var command = Command("SELECT id,x,y,z FROM active_cells ORDER BY id LIMIT $count");
+        command.Parameters.AddWithValue("$count", count);
+        var result = new List<VoxelCoord>();
+        long last = 0;
+        using (var rows = command.ExecuteReader()) {
+            while (rows.Read()) {
+                last = rows.GetInt64(0);
+                result.Add(new(rows.GetInt32(1),rows.GetInt32(2),rows.GetInt32(3)));
+            }
+        }
+        using var delete = Command("DELETE FROM active_cells WHERE id<=$last");
+        delete.Parameters.AddWithValue("$last", last);
+        delete.ExecuteNonQuery();
+        return result;
+    }
+
+    internal void AtomicEdit(Action action) => InTransaction(deferred: true, () => {
+        CheckRevision();
+        action();
+    });
+
+    internal void Save() {
+        bool changed = false;
+        InTransaction(deferred: false, () => {
+            CheckRevision();
+            if (!Dirty) return;
+            changed = true;
+            Execute("""
+                DELETE FROM chunks WHERE (x,y,z) IN (SELECT x,y,z FROM edits WHERE data IS NULL);
+                INSERT INTO chunks(x,y,z,flags,data) SELECT x,y,z,flags,data FROM edits WHERE data IS NOT NULL
+                    ON CONFLICT(x,y,z) DO UPDATE SET flags=excluded.flags,data=excluded.data;
+                DELETE FROM user_data WHERE (x,y,z) IN (SELECT x,y,z FROM user_edits WHERE json IS NULL);
+                INSERT OR REPLACE INTO user_data SELECT x,y,z,schema,json FROM user_edits WHERE json IS NOT NULL;
+                UPDATE metadata SET revision=revision+1 WHERE id=1;
+                DELETE FROM edits;
+                DELETE FROM user_edits;
+                """);
+        });
+        if (changed) revision++;
+    }
+
+    private void InTransaction(bool deferred, Action action) {
+        using var tx = connection.BeginTransaction(deferred);
+        transaction = tx;
+        try {
+            action();
+            tx.Commit();
+        } catch {
+            cache.Clear();
+            lru.Clear();
+            throw;
+        } finally {
+            transaction = null;
+        }
+    }
+
+    private static byte[] Encode(TerrainChunk chunk) {
+        using var raw = new MemoryStream(CellBytes * TerrainChunk.CellCount);
+        using (var writer = new BinaryWriter(raw, System.Text.Encoding.UTF8, leaveOpen: true)) {
+            foreach (var cell in chunk.Cells) {
+                writer.Write(cell.Density);
+                writer.Write((ushort)cell.Material);
+                writer.Write(cell.Color.R);
+                writer.Write(cell.Color.G);
+                writer.Write(cell.Color.B);
+                writer.Write((ushort)cell.Fluid);
+                writer.Write(cell.Amount);
+            }
+        }
+        using var stream = new MemoryStream();
+        using (var compressed = new BrotliStream(stream, CompressionLevel.Fastest, leaveOpen: true)) {
+            compressed.Write(raw.GetBuffer().AsSpan(0, (int)raw.Length));
+        }
+        return stream.ToArray();
+    }
+
+    private static TerrainChunk Decode(byte[] data) {
+        using var compressed = new BrotliStream(new MemoryStream(data, writable: false), CompressionMode.Decompress);
+        var bytes = new byte[CellBytes * TerrainChunk.CellCount];
+        compressed.ReadExactly(bytes);
+        if (compressed.ReadByte() >= 0) throw new InvalidDataException("Invalid terrain chunk size.");
+        using var reader = new BinaryReader(new MemoryStream(bytes, writable: false));
+        var chunk = new TerrainChunk();
+        for (int i = 0; i < chunk.Cells.Length; i++) {
+            chunk.Cells[i] = new(reader.ReadSingle(), (TerrainMaterial)reader.ReadUInt16(),
+                new(reader.ReadSingle(),reader.ReadSingle(),reader.ReadSingle()),
+                (FluidType)reader.ReadUInt16(),reader.ReadUInt16());
+        }
+        return chunk;
+    }
+
+    public void Dispose() => connection.Dispose();
+}

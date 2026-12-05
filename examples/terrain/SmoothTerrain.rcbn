@@ -1,0 +1,30 @@
+recubin:
+  type: scene
+  version: 2
+Application:
+  Children:
+    - ClassName: Camera
+      Properties:
+        Position: [0, 13, 24]
+        Rotation: [-0.24567054510383002, 0, 0, 0.9693533841011682]
+    - ClassName: Workspace
+      Children:
+        - ClassName: DirectionalLight
+          Name: Sun
+          Properties:
+            Direction: [-1, -2, -1]
+        - ClassName: SmoothTerrain
+          Name: Hillside
+          Properties:
+            FilePath: ../../Assets/SmoothTerrainTest.sterrain
+        - ClassName: Cube
+          Name: Marker
+          Properties:
+            Size: [1.5, 1.5, 1.5]
+            Position: [0, 6, 0]
+            Color: [0.24, 0.85, 0.39]
+        - ClassName: Source
+          Name: CarveOnSpace
+          Properties:
+            FilePath: CarveOnSpace.cs
+

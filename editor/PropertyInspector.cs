@@ -101,7 +101,7 @@ internal sealed class PropertyInspector : ScrollViewer {
                 Sync();
                 Edited?.Invoke(owner);
             }
-            catch (Exception ex) when (ex is YamlException or InvalidDataException or ArgumentException) {
+            catch (Exception ex) when (ex is YamlException or InvalidDataException or ArgumentException or InvalidOperationException) {
                 Error?.Invoke($"{name}: {ex.Message}");
             }
         }

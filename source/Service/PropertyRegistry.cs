@@ -17,6 +17,11 @@ internal static class PropertyRegistry {
 
     static PropertyRegistry() {
         properties.Add((typeof(Resource), nameof(Resource.FilePath)), new ResourcePathProperty());
+        RegisterValue<SmoothTerrain>(nameof(SmoothTerrain.Origin), (terrain,value,name) =>
+            terrain.Origin = ReadVector(value,name), terrain => Vector(terrain.Origin));
+        RegisterValue<SmoothTerrain>(nameof(SmoothTerrain.FluidGravity), (terrain,value,name) =>
+            terrain.FluidGravity = IsNull(value) ? null : ReadVector(value,name),
+            terrain => terrain.FluidGravity is { } gravity ? Vector(gravity) : new YamlScalarNode("null"));
         RegisterValue<Workspace>(nameof(Workspace.Gravity), (workspace, value, name) =>
             workspace.Gravity = ReadVector(value, name), workspace => Vector(workspace.Gravity));
 

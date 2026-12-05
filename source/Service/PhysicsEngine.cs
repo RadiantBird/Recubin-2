@@ -8,7 +8,7 @@ using BepuUtilities.Memory;
 
 namespace Recubin;
 
-internal class PhysicsEngine : Service, IDisposable {
+internal partial class PhysicsEngine : Service, IDisposable {
     private const float StudsPerMeter = 20f;
     private const float StepDuration = 1f / 60f;
     private readonly Workspace workspace;
@@ -33,6 +33,7 @@ internal class PhysicsEngine : Service, IDisposable {
     public PhysicsEngine(Workspace workspace) {
         this.workspace = workspace;
         simulation = Simulation.Create(pool, new ContactCallbacks(this), new GravityCallbacks(workspace), new SolveDescription(8, 1));
+        Instance.TreeChanged += OnTerrainTreeChanged;
     }
 
     private struct ContactCallbacks : INarrowPhaseCallbacks {
@@ -41,7 +42,7 @@ internal class PhysicsEngine : Service, IDisposable {
         public void Initialize(Simulation simulation) { }
         public bool AllowContactGeneration(int workerIndex, CollidableReference a, CollidableReference b, ref float speculativeMargin) {
             return (a.Mobility == CollidableMobility.Dynamic || b.Mobility == CollidableMobility.Dynamic)
-                && engine.collidables[a].CanCollide && engine.collidables[b].CanCollide;
+                && engine.CanCollide(a) && engine.CanCollide(b);
         }
         public bool AllowContactGeneration(int workerIndex, CollidablePair pair, int childIndexA, int childIndexB) => true;
         public bool ConfigureContactManifold<TManifold>(int workerIndex, CollidablePair pair, ref TManifold manifold, out PairMaterialProperties material) where TManifold : unmanaged, IContactManifold<TManifold> {
@@ -66,6 +67,7 @@ internal class PhysicsEngine : Service, IDisposable {
 
     private void Collect(Instance instance, HashSet<Cube> cubes) {
         if (instance is Cube cube) cubes.Add(cube);
+        if (terrainTreeDirty && instance is SmoothTerrain terrain && terrain.IsInWorkspace(workspace)) terrains.Add(terrain);
         foreach (var child in instance.Children.Values) Collect(child, cubes);
     }
 
@@ -127,7 +129,9 @@ internal class PhysicsEngine : Service, IDisposable {
 
     public void Update(float deltaTime) {
         var cubes = new HashSet<Cube>();
+        if (terrainTreeDirty) terrains.Clear();
         Collect(workspace, cubes);
+        terrainTreeDirty = false;
         foreach (var cube in bodies.Keys.ToArray()) {
             if (!cubes.Contains(cube)) Remove(cube);
         }
@@ -147,6 +151,7 @@ internal class PhysicsEngine : Service, IDisposable {
         }
         accumulatedTime += deltaTime;
         while (accumulatedTime >= StepDuration) {
+            UpdateTerrain(StepDuration);
             simulation.Timestep(StepDuration);
             accumulatedTime -= StepDuration;
         }
@@ -206,6 +211,8 @@ internal class PhysicsEngine : Service, IDisposable {
     }
 
     public void Dispose() {
+        Instance.TreeChanged -= OnTerrainTreeChanged;
+        foreach (var terrain in terrainPhysics.Keys.ToArray()) RemoveTerrain(terrain);
         simulation.Dispose();
         pool.Clear();
     }

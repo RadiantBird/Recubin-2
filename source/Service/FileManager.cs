@@ -276,6 +276,7 @@ internal sealed class FileManager : InterService {
         nameof(Planet) => new Planet(),
         nameof(Folder) => new Folder(),
         nameof(Resource) => new Resource(),
+        nameof(SmoothTerrain) => new SmoothTerrain(),
         nameof(Source) => new Source(),
         nameof(Spatial) => new Spatial(),
         nameof(Model) => new Model(),

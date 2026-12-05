@@ -87,7 +87,10 @@ internal sealed class D3DViewport : Control, IDisposable {
                 // Invalidate overlays before Avalonia commits this texture update.
                 FrameSubmitting?.Invoke();
                 await update;
-                if (!disposed) FrameReady?.Invoke();
+                if (!disposed) {
+                    requested |= renderer!.TerrainUploadPending;
+                    FrameReady?.Invoke();
+                }
             }
         }
         catch (Exception ex) {

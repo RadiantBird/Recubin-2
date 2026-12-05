@@ -1,0 +1,313 @@
+using System.Numerics;
+using Recubin;
+using SDL3;
+
+internal static class TerrainChecks {
+    private static readonly Color3 RockColor = new(0.63f,0.43f,0.23f);
+    private static readonly Color3 WallColor = new(0.54f,0.58f,0.61f);
+    private const string Schema = "sample.terrain-marker/1";
+    public sealed record Marker(string Label,int Count);
+
+    internal static void Run(bool render) {
+        var directory = Directory.CreateTempSubdirectory("recubin-terrain-");
+        try {
+            Storage(Path.Combine(directory.FullName,"storage.sterrain"));
+            MeshAndPhysics(Path.Combine(directory.FullName,"physics.sterrain"),render);
+            foreach (Vector3? gravity in new Vector3?[]{null,new(1,-1,0),Vector3.Zero}) {
+                Fluid(Path.Combine(directory.FullName,$"water-{Guid.NewGuid():N}.sterrain"),gravity);
+            }
+            CrossChunkFluid(Path.Combine(directory.FullName,"cross-chunk.sterrain"));
+            SampleScenes(directory.FullName);
+            Console.WriteLine(render ? "Terrain, water and GPU readback checks passed." : "Terrain and water checks passed.");
+        } finally {
+            directory.Delete(recursive:true);
+        }
+    }
+
+    internal static void WriteFixtures(string directory) {
+        Directory.CreateDirectory(directory);
+        var terrain = Create(Path.Combine(directory,"SmoothTerrainTest.sterrain"));
+        try {
+            for (int z=-12;z<=12;z++) {
+                for (int x=-13;x<=13;x++) {
+                    float height = 2.4f*MathF.Exp(-(x*x+z*z)/55f) + 0.6f*MathF.Sin(x*0.3f);
+                    for (int y=-2;y<=4;y++) {
+                        float density = Math.Clamp(height-y,-1,1);
+                        if (density == -1) continue;
+                        terrain.SetVoxel(new(x,y,z),new(density,TerrainMaterial.Rock,RockColor));
+                    }
+                }
+            }
+            terrain.SetUserData(new(0,0,0),Schema,new Marker("Demo marker",7));
+            terrain.Save();
+        } finally {
+            terrain.DiscardChanges();
+        }
+
+        var bounds = Box(-2,-2,-2,21,8,9);
+        var tank = Create(Path.Combine(directory,"WaterTest.sterrain"),bounds);
+        try {
+            tank.Fill(Box(-2,-2,-2,21,-1,9),TerrainMaterial.Concrete,WallColor);
+            tank.Fill(Box(-1,0,-1,19,0,8),TerrainMaterial.Concrete,WallColor);
+            tank.Fill(Box(-1,1,-1,19,3,-1),TerrainMaterial.Concrete,WallColor);
+            tank.Fill(Box(-1,1,8,19,3,8),TerrainMaterial.Concrete,WallColor);
+            tank.Fill(Box(-1,4,-1,6,6,-1),TerrainMaterial.Concrete,WallColor);
+            tank.Fill(Box(-1,4,8,6,6,8),TerrainMaterial.Concrete,WallColor);
+            tank.Fill(Box(-1,1,0,-1,5,7),TerrainMaterial.Concrete,WallColor);
+            tank.Fill(Box(19,1,0,19,5,7),TerrainMaterial.Concrete,WallColor);
+            tank.Fill(Box(6,1,0,6,5,7),TerrainMaterial.Concrete,WallColor);
+            tank.SetVoxels(Box(0,1,0,5,3,7),Water(1));
+            tank.Save();
+        } finally {
+            tank.DiscardChanges();
+        }
+    }
+
+    private static void Storage(string path) {
+        var unassigned = new SmoothTerrain();
+        Throws<InvalidOperationException>(() => unassigned.GetVoxel(default));
+        Throws<InvalidOperationException>(() => unassigned.GetVoxels(Box(0,0,0,1,1,1)));
+        Throws<InvalidOperationException>(unassigned.Save);
+        var terrain = Create(path,Box(-2,-2,-2,3,3,3));
+        var concurrent = new SmoothTerrain { FilePath = path };
+        try {
+            Throws<IOException>(() => terrain.CreateData());
+            Require(terrain.GetVoxel(new(-1,0,0)) == Voxel.Empty,"missing cell defaults");
+            terrain.Fill(Box(-17,1,0,16,1,0),TerrainMaterial.Rock,RockColor);
+            Require(terrain.GetVoxels(Box(-17,1,0,16,1,0)).Count(p => p.Value.Density > 0)==34,"signed chunk boundaries");
+            Require(terrain.GetVoxels(default(VoxelCoord),1).Count()==7,"sphere selection");
+            terrain.SetMaterial(default(VoxelCoord),1,TerrainMaterial.Soil);
+            Require(terrain.GetVoxel(new(0,1,0)).Material==TerrainMaterial.Soil,"sphere material edit");
+            terrain.SetVoxel(new(1,0,0),Water(0.5f));
+            Throws<InvalidOperationException>(() => terrain.Fill(Box(0,0,0,1,0,0),TerrainMaterial.Rock,RockColor));
+            Require(terrain.GetVoxel(default).Density < 0,"failed multi-cell edit rolls back");
+            Throws<InvalidOperationException>(() => terrain.SetVoxel(new(4,0,0),Water(1)));
+            Throws<ArgumentOutOfRangeException>(() => terrain.SetVoxel(default,Voxel.Empty with { Density=float.NaN }));
+            var marker = new Marker("Ridge",12);
+            terrain.SetUserData(default,Schema,marker);
+            Throws<InvalidDataException>(() => terrain.TryGetUserData<Marker>(default,"other/1",out _));
+            Throws<NotSupportedException>(() => terrain.SetUserData(default,Schema,(Action)(() => { })));
+            Require(terrain.TryGetUserData<Marker>(default,Schema,out var value) && value==marker,"prior value survives serialization failure");
+
+            for (int i=0;i<TerrainStore.CacheLimit+10;i++) {
+                terrain.SetVoxel(new(32+i*16,10,90),new(0.6f,TerrainMaterial.Rock,RockColor));
+            }
+            Require(terrain.CachedChunks <= TerrainStore.CacheLimit,"bounded chunk cache");
+            Require(terrain.GetVoxel(new(32,10,90)).Density==0.6f,"dirty eviction reloads from staging");
+            Require(terrain.MeshCandidates(Box(0,0,0,0,0,0),true,false).SetEquals(new[]{default(VoxelCoord)}),"indexed local query");
+            Throws<InvalidOperationException>(() => terrain.FilePath = path + ".other");
+            terrain.Save();
+            concurrent.SetUserData(new(2,0,0),Schema,new Marker("Winner",1));
+            terrain.SetUserData(new(3,0,0),Schema,new Marker("Loser",1));
+            concurrent.Save();
+            Throws<InvalidOperationException>(terrain.Save);
+            Require(terrain.HasUnsavedChanges,"save conflict retains edits");
+            terrain.DiscardChanges();
+            Require(terrain.TryGetUserData<Marker>(default,Schema,out value) && value==marker,"saved JSON reload");
+            Require(terrain.GetVoxel(new(32,10,90)).Density==0.6f,"saved evicted chunk reload");
+            Require(terrain.RemoveUserData(default) && !terrain.RemoveUserData(default),"delete sparse data");
+            terrain.Save();
+            terrain.DiscardChanges();
+            Require(!terrain.TryGetUserData<Marker>(default,Schema,out _),"deleted user data stays deleted");
+        } finally {
+            terrain.DiscardChanges();
+            concurrent.DiscardChanges();
+        }
+    }
+
+    private static void MeshAndPhysics(string path, bool render) {
+        var root = new Application();
+        var workspace = new Workspace { Name="Workspace",Parent=root };
+        var terrain = Create(path,Box(-25,-4,-15,25,10,15));
+        terrain.Parent = workspace;
+        try {
+            terrain.Fill(Box(-19,-2,-8,21,0,18),TerrainMaterial.Rock,RockColor);
+            var left = terrain.SolidMesh(new(-1,0,0));
+            var right = terrain.SolidMesh(default);
+            var coarse = terrain.SolidMesh(default,far:true);
+            Require(coarse.Indices.Length < right.Indices.Length,"far LOD reduces triangle count");
+            HashSet<(Vector3,Vector3)> Boundary(TerrainMesh mesh,float x) => mesh.Vertices
+                .Where(v => v.Position.X == x && v.Position.Z >= 1 && v.Position.Z <= 15)
+                .Select(v => (v.Position with { X=0 },v.Normal)).ToHashSet();
+            Require(Boundary(left,16).Count > 0 && Boundary(left,16).SetEquals(Boundary(right,0)),"shared chunk vertices and normals");
+            Require(Boundary(left,16).SetEquals(Boundary(coarse,0)),"mixed LOD keeps seams");
+            TerrainMesh neighbor = terrain.SolidMesh(new(1,0,0));
+            terrain.Fill(Box(49,-2,1,54,0,5),TerrainMaterial.Rock,RockColor);
+            TerrainMesh distant = terrain.SolidMesh(new(3,0,0));
+
+            var floorTarget = new Cube { Name="Falling",Parent=workspace,Position=new(0,4,0),Size=Vector3.One };
+            using (var physics = new PhysicsEngine(workspace)) {
+                for (int i=0;i<160;i++) physics.Update(1f/60);
+                Require(floorTarget.WorldPosition.Y is > 0.75f and < 1.3f,$"Bepu supports the Cube (Y={floorTarget.WorldPosition.Y})");
+                terrain.Carve(Box(-2,-2,-2,2,0,2));
+                Require(!ReferenceEquals(right,terrain.SolidMesh(default)) && !ReferenceEquals(neighbor,terrain.SolidMesh(new(1,0,0))),
+                    "editing a seam invalidates both affected chunks");
+                Require(ReferenceEquals(distant,terrain.SolidMesh(new(3,0,0))),"unaffected mesh remains cached");
+                for (int i=0;i<25;i++) physics.Update(1f/60);
+                Require(floorTarget.WorldPosition.Y < -2,"carving drops a sleeping Cube");
+            }
+            terrain.FluidGravity = Vector3.Zero;
+            string scenePath = Path.ChangeExtension(path,"rcbn");
+            new FileManager().Save(scenePath,root);
+            var loadedRoot = new FileManager().Load(scenePath);
+            var loaded = (SmoothTerrain)loadedRoot.Children["Workspace"].Children["SmoothTerrain"];
+            Require(loaded.FilePath == path && loaded.FluidGravity == Vector3.Zero,"rcbn resource and nullable gravity round-trip");
+
+            if (render) {
+                floorTarget.Parent = null;
+                terrain.Fill(Box(-10,-2,-8,10,0,8),TerrainMaterial.Rock,RockColor);
+                terrain.SetVoxels(Box(2,1,-2,6,2,2),Water(0.82f));
+                var sun = new DirectionalLight { Direction = new(-1,-2,-1),Parent=workspace };
+                sun.Source.Brightness = 0.65f;
+                var camera = new Camera();
+                Vector3 eye = new(5,9,14);
+                Matrix4x4.Invert(Matrix4x4.CreateLookAt(eye,Vector3.Zero,Vector3.UnitY),out var cameraWorld);
+                camera.CFrame = new(eye,Quaternion.CreateFromRotationMatrix(cameraWorld));
+                using var renderer = new RenderEngine(workspace,camera);
+                renderer.InitializeViewport();
+                byte[] image = CaptureComplete(renderer);
+                Require(CountPixels(image,(r,g,b) => r>80 && r>g+24 && r>b+30)>2000,"visible solid terrain pixels");
+                // Blue water blends over the brown ground.
+                Require(CountPixels(image,(r,g,b) => b>r+12 && g>r+4)>100,"visible fluid surface pixels");
+                terrain.Carve(Box(-3,-2,-3,1,0,3));
+                byte[] carved = CaptureComplete(renderer);
+                Require(!image.SequenceEqual(carved),"GPU mesh updates after carving");
+            }
+        } finally {
+            terrain.DiscardChanges();
+        }
+    }
+
+    private static byte[] CaptureComplete(RenderEngine renderer) {
+        for (int frame = 0; frame < 16; frame++) {
+            byte[] pixels = Capture(renderer);
+            if (!renderer.TerrainUploadPending) return pixels;
+        }
+        throw new InvalidOperationException("Visible terrain did not finish uploading.");
+    }
+
+    private static byte[] Capture(RenderEngine renderer) {
+        renderer.BeginReadback(480,320);
+        var limit = DateTime.UtcNow.AddSeconds(5);
+        while (DateTime.UtcNow < limit) {
+            if (renderer.PollReadback() is { } frame) return frame.Pixels;
+            Thread.Sleep(1);
+        }
+        throw new TimeoutException("Terrain frame did not complete.");
+    }
+
+    private static int CountPixels(byte[] image, Func<int,int,int,bool> matches) {
+        int count = 0;
+        for (int i=0;i<image.Length;i+=4) if (matches(image[i+2],image[i+1],image[i])) count++;
+        return count;
+    }
+
+    private static void Fluid(string path, Vector3? gravity) {
+        var workspace = new Workspace();
+        var region = Box(0,0,0,6,5,2);
+        var terrain = Create(path,region);
+        terrain.FluidGravity = gravity;
+        terrain.Parent = workspace;
+        try {
+            terrain.Fill(region,TerrainMaterial.Concrete,WallColor);
+            terrain.Carve(Box(1,1,1,1,4,1));
+            terrain.Carve(Box(3,1,1,5,1,1));
+            terrain.SetVoxels(Box(1,2,1,1,3,1),Water(1));
+            Settle();
+            int total = Amount(region);
+            Require(total==2*ushort.MaxValue && Amount(Box(3,1,1,5,1,1))==0,"sealed basin conserves water");
+            terrain.Carve(Box(2,1,1,2,1,1));
+            Settle();
+            if (gravity == Vector3.Zero) {
+                Require(terrain.GetVoxel(new(1,3,1)).FluidLevel==1 && Amount(Box(2,1,1,5,1,1))==0,"zero gravity holds water");
+            } else {
+                Require(Amount(Box(2,1,1,5,1,1))>0,"water leaves opened gate");
+                Require(terrain.GetVoxel(new(1,3,1)).FluidLevel<1,"water follows downward gravity");
+                if (gravity != null) Require(terrain.GetVoxel(new(5,1,1)).FluidLevel>0.5f,"oblique gravity biases water toward destination");
+            }
+            Require(Amount(region)==total,"opening preserves exact integer volume");
+            terrain.Save();
+            terrain.DiscardChanges();
+            Require(Amount(region)==total,"reloading preserves exact integer volume");
+        } finally {
+            terrain.DiscardChanges();
+        }
+
+        void Settle() {
+            for (int i=0;i<250;i++) {
+                terrain.StepFluid(workspace);
+                if (!terrain.FluidActive) return;
+            }
+            throw new InvalidOperationException("Fluid frontier did not settle.");
+        }
+
+        int Amount(VoxelBounds bounds) => terrain.GetVoxels(bounds).Sum(item => (int)MathF.Round(item.Value.FluidLevel*ushort.MaxValue));
+    }
+
+    private static void CrossChunkFluid(string path) {
+        var world = new Workspace { Gravity = Vector3.UnitX };
+        var terrain = Create(path,Box(14,0,0,18,0,0));
+        terrain.Parent = world;
+        try {
+            var customLiquid = (FluidType)2;
+            terrain.SetVoxel(new(18,0,0),Water(0.5f) with { FluidType=customLiquid });
+            terrain.SetVoxel(new(15,0,0),Water(1));
+            for (int i=0;i<40 && terrain.FluidActive;i++) terrain.StepFluid(world);
+            Require(terrain.GetVoxel(new(17,0,0)).FluidLevel > 0.99f,"positive X flow crosses a chunk seam");
+            Require(terrain.GetVoxel(new(18,0,0)).FluidType == customLiquid &&
+                terrain.GetVoxel(new(18,0,0)).FluidLevel < 0.51f,"different fluids do not mix");
+            Require(!terrain.FluidActive,"cross-chunk fluid settles");
+        } finally {
+            terrain.DiscardChanges();
+        }
+    }
+
+    private static void SampleScenes(string directory) {
+        string fixtures = Path.Combine(AppContext.BaseDirectory, "terrain-fixtures");
+        foreach (string file in Directory.EnumerateFiles(fixtures, "*", SearchOption.AllDirectories)) {
+            string destination = Path.Combine(directory, Path.GetRelativePath(fixtures, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            File.Copy(file, destination);
+        }
+        CheckSample("SmoothTerrain.rcbn", new(0,0,0));
+        CheckSample("Water.rcbn", new(6,1,2));
+
+        void CheckSample(string scene, VoxelCoord target) {
+            var app = new FileManager().Load(Path.Combine(directory,"examples","terrain",scene));
+            var workspace = app.Children.Values.OfType<Workspace>().Single();
+            var terrains = workspace.Children.Values.OfType<SmoothTerrain>().ToArray();
+            app.Scheduler.Begin();
+            try {
+                Require(terrains.All(terrain => terrain.GetVoxel(target).Density > 0), "sample begins with an intact surface");
+                Recubin.Program.RunSources(app, workspace, CancellationToken.None);
+                const uint window = 42;
+                app.Input.Process(new SDL.Event {
+                    Key = new SDL.KeyboardEvent { Type=SDL.EventType.KeyDown, WindowID=window, Scancode=SDL.Scancode.Space }
+                }, window);
+                Require(terrains.All(terrain => terrain.GetVoxel(target).Density < 0), "sample Space handler edits all expected chunks");
+            } finally {
+                app.Scheduler.Stop();
+                foreach (var terrain in terrains) terrain.DiscardChanges();
+            }
+        }
+    }
+
+    private static Voxel Water(float amount) => Voxel.Empty with { FluidType=FluidType.Water,FluidLevel=amount };
+    private static VoxelBounds Box(int ax,int ay,int az,int bx,int by,int bz) => new(new(ax,ay,az),new(bx,by,bz));
+
+    private static SmoothTerrain Create(string path,VoxelBounds? fluidBounds=null) {
+        var terrain = new SmoothTerrain { FilePath=path };
+        terrain.CreateData(fluidBounds:fluidBounds);
+        return terrain;
+    }
+
+    private static void Throws<T>(Action action) where T:Exception {
+        try { action(); }
+        catch (T) { return; }
+        throw new InvalidOperationException($"Expected {typeof(T).Name}.");
+    }
+
+    private static void Require(bool success,string message) {
+        if (!success) throw new InvalidOperationException(message);
+    }
+}

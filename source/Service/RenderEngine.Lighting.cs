@@ -171,6 +171,7 @@ internal unsafe partial class RenderEngine {
             Graphics.SetState((ulong)(StateFlags.WriteRgb | StateFlags.WriteZ | StateFlags.DepthTestLess | StateFlags.CullCw), 0);
             Graphics.Submit(viewId, shadowProgram, 0, 255);
         }
+        DrawTerrainShadows(viewId, shadowMatrices[index]);
     }
 
     private void BindLighting() {

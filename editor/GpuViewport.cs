@@ -66,6 +66,7 @@ internal sealed unsafe class GpuViewport : OpenGlControlBase {
             renderer.RenderToSharedTexture((uint)texture,
                 Math.Max(1, (int)(Bounds.Width * scale)), Math.Max(1, (int)(Bounds.Height * scale)));
             FrameReady?.Invoke();
+            if (renderer.TerrainUploadPending) RequestNextFrameRendering();
         }
         catch (Exception ex) {
             Fail(ex.Message);

@@ -1,0 +1,35 @@
+recubin:
+  type: scene
+  version: 2
+Application:
+  Children:
+    - ClassName: Camera
+      Properties:
+        Position: [10, 32, 45]
+        Rotation: [-0.3253338412422911, 0, 0, 0.9455992236368089]
+    - ClassName: Workspace
+      Children:
+        - ClassName: DirectionalLight
+          Name: Sun
+          Properties:
+            Direction: [-1, -2, -1]
+        - ClassName: SmoothTerrain
+          Name: WorkspaceGravity
+          Properties:
+            Origin: [0, 0, -14]
+            FilePath: ../../Assets/WaterTest.sterrain
+        - ClassName: SmoothTerrain
+          Name: ObliqueGravity
+          Properties:
+            FluidGravity: [120, -196.2, 0]
+            FilePath: ../../Assets/WaterTest.sterrain
+        - ClassName: SmoothTerrain
+          Name: ZeroGravity
+          Properties:
+            Origin: [0, 0, 14]
+            FluidGravity: [0, 0, 0]
+            FilePath: ../../Assets/WaterTest.sterrain
+        - ClassName: Source
+          Name: OpenGatesOnSpace
+          Properties:
+            FilePath: OpenGatesOnSpace.cs
