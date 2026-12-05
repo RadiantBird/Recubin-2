@@ -23,6 +23,10 @@ if (args is ["--terrain"] or ["--terrain-render"]) {
     TerrainChecks.Run(render: args[0] == "--terrain-render");
     return 0;
 }
+if (args is ["--raycast"]) {
+    RaycastChecks.Run();
+    return 0;
+}
 if (args is ["--write-terrain-fixtures", var directory]) {
     TerrainChecks.WriteFixtures(Path.GetFullPath(directory));
     return 0;

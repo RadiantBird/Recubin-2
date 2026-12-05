@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Numerics;
 
 namespace Recubin;
@@ -14,8 +15,11 @@ public class Cube : BaseCube {
 
     internal readonly record struct Vertex(Vector3 Position, Vector3 Normal, Vector2 UV);
     internal readonly record struct MeshData(Vertex[] Vertices, int[] Indices);
+    private static readonly ConcurrentDictionary<CubeType, MeshData> meshes = new();
 
-    internal static MeshData GenerateMesh(CubeType type) {
+    internal static MeshData GetMesh(CubeType type) => meshes.GetOrAdd(type, GenerateMesh);
+
+    private static MeshData GenerateMesh(CubeType type) {
         var vertices = new List<Vertex>();
         var indices = new List<int>();
 

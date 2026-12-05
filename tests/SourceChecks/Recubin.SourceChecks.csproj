@@ -10,6 +10,7 @@
     <ProjectReference Include="../../Recubin-2.csproj" />
     <None Include="../../examples/source/*" Link="sample/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../examples/terrain/*.rcbn;../../examples/terrain/*.cs" Link="terrain-fixtures/examples/terrain/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../examples/raycast/*.rcbn;../../examples/raycast/*.cs" Link="terrain-fixtures/examples/raycast/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../Assets/*.sterrain" Link="terrain-fixtures/Assets/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

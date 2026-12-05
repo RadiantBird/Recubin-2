@@ -94,7 +94,7 @@ internal partial class PhysicsEngine : Service, IDisposable {
                     points[2 * i + 1] = new Vector3(x, y, z);
                 }
             } else {
-                var mesh = Cube.GenerateMesh(cube.Shape);
+                var mesh = Cube.GetMesh(cube.Shape);
                 points = mesh.Vertices.Select(vertex => vertex.Position * cube.Size / StudsPerMeter).ToArray();
             }
             var hull = new ConvexHull(points, pool, out center);

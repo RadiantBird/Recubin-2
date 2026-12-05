@@ -17,11 +17,13 @@ public sealed partial class SmoothTerrain {
     internal TerrainChunk ReadChunk(VoxelCoord key) => Store.Read(key);
     internal Vector3 ChunkOrigin(VoxelCoord key) => Origin + TerrainChunk.Start(key).Vector * CellSize;
 
-    internal VoxelBounds ChunkRange(Vector3 min, Vector3 max) {
-        VoxelCoord At(Vector3 position) => new(Axis(position.X,Origin.X),Axis(position.Y,Origin.Y),Axis(position.Z,Origin.Z));
-        int Axis(float position, float axisOrigin) =>
-            (int)Math.Clamp(Math.Floor(((double)position-axisOrigin)/CellSize),int.MinValue,int.MaxValue);
-        return new VoxelBounds(At(min),At(max)).ChunkBounds;
+    internal VoxelBounds ChunkRange(Vector3 min, Vector3 max, double paddingInCells = 0) {
+        float size = CellSize;
+        VoxelCoord At(Vector3 position, double padding) => new(Axis(position.X, Origin.X, padding),
+            Axis(position.Y, Origin.Y, padding), Axis(position.Z, Origin.Z, padding));
+        int Axis(float position, float axisOrigin, double padding) =>
+            (int)Math.Clamp(Math.Floor(((double)position - axisOrigin) / size + padding), int.MinValue, int.MaxValue);
+        return new VoxelBounds(At(min, -paddingInCells), At(max, paddingInCells)).ChunkBounds;
     }
 
     internal HashSet<VoxelCoord> MeshCandidates(VoxelBounds keys, bool solid, bool fluid) {

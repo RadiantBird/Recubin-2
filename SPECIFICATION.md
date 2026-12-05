@@ -1,6 +1,6 @@
 # Recubin 2 仕様書
 
-更新日: 2026-12-04
+更新日: 2026-12-06
 
 この文書は、現時点のソースコードと実装時に合意した動作を整理した開発用の基準です。バグ修正時は、既存の挙動を変更する前にこの文書と照合します。「現状の制限」は今後の設計判断の対象であり、永続的な仕様を意味しません。
 
@@ -47,6 +47,14 @@
 - 円形断面の Cylinder は Bepu の `Cylinder` を使用する。楕円断面は上下各 12 点の凸包で近似する。それ以外は描画メッシュの頂点を使う凸包。サイズ・形状・固定状態の変更時は剛体を作り直す。
 - 物理は更新ごとに固定刻み 1/60 秒進む。メインループの更新頻度は既定で 60 Hz。`--hz <正の整数>` で実時間あたりの更新目標を指定できる。描画は別の周期で平均 60 Hz を上限とする。`--skip-water` を指定した再生では、実行中の地形の未処理セル訪問が合計 2,048 件以上になると描画を 1 Hz に落とし、水の処理に空き時間を使う。水の初期読み込みと活動セルがすべてなくなるか流動が停止したら、次の描画をすぐに行い通常の周期に戻す。入力・物理・水の更新周期は維持する。衝突には `CanCollide` を使用する。
 - 現状、剛体を作り直すと速度は引き継がれない。複数 Cube を一体化する物理アセンブリや `CanTouch` の通知処理は未実装。
+
+## Workspace のレイキャスト
+
+- `Workspace.Raycast(Vector3 origin, Vector3 direction, RaycastParams? @params = null)` は、ワールド座標の `origin` から `origin + direction` までの線分上で最初に交差する表面を返す。始点と終点を含み、形状の内側からも表面に当たる。ゼロ長または未命中では `null` を返し、入力または終点が非有限なら `ArgumentException` をスローする。
+- 対象は、最も近い Workspace が呼び出し元である `BaseCube` とファイル割り当て済みの `SmoothTerrain`。`Cube` は形状別メッシュ、その他の `BaseCube` は Block 形状を使う。`CanCollide` と `CanTouch` は判定に影響しない。地形はゲームスレッド上の最新の固体と液面を使う。
+- `RaycastParams.Include` と `Exclude` は、指定した Instance 自身と子孫に適用する。`Include = null` は対象を絞らず、空リストはすべてを対象外にする。両方に該当する場合は `Exclude` が優先される。`IgnoreLiquids` は既定で `false`。`true` では水とカスタム液体をすべて通過する。
+- `RaycastResult` は `Instance`、ワールド座標の `Position`、外向きの単位法線 `Normal`、stud 単位の `Distance`、液面を示す `IsLiquid` を持つ。
+- `dotnet run -- examples/raycast/Raycast.rcbn` で検証用シーンを開く。矢印キーで照準を動かし、左クリックで画面中央に向けて発射する。Cube に当たると赤くなり、固体地形に当たると着弾点に穴があく。再起動すると初期状態に戻る。数値チェックは `dotnet run --project tests/SourceChecks/Recubin.SourceChecks.csproj -- --raycast` で実行する。
 
 ## User、Humanoid、Camera
 

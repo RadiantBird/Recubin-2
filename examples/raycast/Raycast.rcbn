@@ -1,0 +1,23 @@
+recubin:
+  type: scene
+  version: 2
+Application:
+  Children:
+    - ClassName: Camera
+      Properties:
+        Position: [0, 10, 24]
+        Rotation: [-0.17364818, 0, 0, 0.98480775]
+    - ClassName: Workspace
+      Children:
+        - ClassName: DirectionalLight
+          Name: Sun
+          Properties:
+            Direction: [-1, -2, -1]
+        - ClassName: SmoothTerrain
+          Name: Hillside
+          Properties:
+            FilePath: ../../Assets/SmoothTerrainTest.sterrain
+        - ClassName: Source
+          Name: RaycastDemo
+          Properties:
+            FilePath: RaycastDemo.cs

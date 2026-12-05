@@ -46,7 +46,7 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
 
     private (VertexBufferHandle Vertex, IndexBufferHandle Index) GetMesh(Cube.CubeType type) {
         if (meshes.TryGetValue(type, out var existing)) return existing;
-        var mesh = Cube.GenerateMesh(type);
+        var mesh = Cube.GetMesh(type);
         var indices = Array.ConvertAll(mesh.Indices, index => checked((ushort)index));
         var layout = default(VertexLayout);
         Graphics.VertexLayoutBegin(&layout, rendererType);
