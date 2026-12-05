@@ -7,6 +7,7 @@ public sealed partial class SmoothTerrain {
     internal const int FluidUpdatesPerSecond = 30;
     internal const float FluidStep = 1f / FluidUpdatesPerSecond;
 
+    private const int MinimumFluidTransfer = 164; // About 0.25% of a full cell.
     private const int BudgetCheckInterval = 8;
     private const int ParallelBatchSize = 2048;
     private const int ParallelThreshold = 512;
@@ -42,6 +43,8 @@ public sealed partial class SmoothTerrain {
         lastGravity is { } down && down != Vector3.Zero && (pendingFluidVisits != 0 || seedWetChunks);
 
     internal bool FluidActive => FilePath.Length != 0 && (seedWetChunks || Store.HasActiveCells);
+
+    internal bool HasRunningFluid => lastGravity is { } down && down != Vector3.Zero && FluidActive;
 
     internal Vector3 FluidDown(Workspace workspace) {
         Vector3 gravity = FluidGravity ?? workspace.Gravity;
@@ -246,9 +249,16 @@ public sealed partial class SmoothTerrain {
                 if (!cell.TryOffset(Neighbors[i], out var neighbor) || !bounds.Contains(neighbor)) continue;
                 TerrainCell candidate = read(neighbor);
                 if (candidate.Density > 0 || (candidate.Amount != 0 && candidate.Fluid != source.Fluid)) continue;
-                int transfer = Math.Min(Math.Min(source.Amount, ushort.MaxValue - candidate.Amount),
+                int capacity = ushort.MaxValue - candidate.Amount;
+                int transfer = Math.Min(Math.Min(source.Amount, capacity),
                     (source.Amount - candidate.Amount + heads[i]) / 2);
                 if (transfer <= best) continue;
+                if (transfer < MinimumFluidTransfer) {
+                    // A small amount can still drain under gravity. Only pause small equalization.
+                    bool drainsDownhill = heads[i] > 0 &&
+                        (candidate.Amount == 0 || transfer == source.Amount || transfer == capacity);
+                    if (!drainsDownhill) continue;
+                }
                 best = transfer;
                 destination = neighbor;
                 targetCell = candidate;

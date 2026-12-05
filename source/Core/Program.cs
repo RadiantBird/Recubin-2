@@ -13,7 +13,7 @@ internal static class Program {
 
     internal static int Run(string[] args, CancellationToken cancellationToken) {
         try {
-            var (path, updateHz) = ParseArguments(args);
+            var (path, updateHz, skipWater) = ParseArguments(args);
             var scene = path == null ? new Application() : new FileManager().Load(path);
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -34,8 +34,10 @@ internal static class Program {
 
                 double updateInterval = 1.0 / updateHz;
                 const double drawInterval = 1.0 / 60;
+                const double slowDrawInterval = 1;
                 var clock = Stopwatch.StartNew();
-                double nextUpdate = 0, nextDraw = 0;
+                double nextUpdate = 0, nextDraw = 0, lastDraw = double.NegativeInfinity;
+                bool skippingWater = false;
                 while (!cancellationToken.IsCancellationRequested) {
                     heartbeat.Pulse();
                     double now = clock.Elapsed.TotalSeconds;
@@ -52,9 +54,18 @@ internal static class Program {
                     }
 
                     now = clock.Elapsed.TotalSeconds;
+                    if (skipWater) {
+                        bool throttle = physics.ShouldThrottleWaterRendering(skippingWater);
+                        if (throttle != skippingWater) {
+                            nextDraw = throttle ? Math.Max(nextDraw, lastDraw + slowDrawInterval) : now;
+                            skippingWater = throttle;
+                        }
+                    }
                     if (now >= nextDraw) {
                         // Skip missed presentations instead of drawing several frames back to back.
-                        nextDraw += (Math.Floor((now - nextDraw) / drawInterval) + 1) * drawInterval;
+                        lastDraw = now;
+                        nextDraw = skippingWater ? now + slowDrawInterval :
+                            nextDraw + (Math.Floor((now - nextDraw) / drawInterval) + 1) * drawInterval;
                         renderer.draw();
                     }
                     now = clock.Elapsed.TotalSeconds;
@@ -81,10 +92,11 @@ internal static class Program {
         }
     }
 
-    internal static (string? Path, int UpdateHz) ParseArguments(string[] args) {
-        const string usage = "Usage: Recubin-2 [scene.rcbn] [--hz <positive integer>]";
+    internal static (string? Path, int UpdateHz, bool SkipWater) ParseArguments(string[] args) {
+        const string usage = "Usage: Recubin-2 [scene.rcbn] [--hz <positive integer>] [--skip-water]";
         string? path = null;
         int? updateHz = null;
+        bool skipWater = false;
         for (int i = 0; i < args.Length; i++) {
             if (args[i] == "--hz") {
                 if (updateHz != null || ++i >= args.Length ||
@@ -93,13 +105,15 @@ internal static class Program {
                     throw new ArgumentException(usage);
                 }
                 updateHz = value;
+            } else if (args[i] == "--skip-water" && !skipWater) {
+                skipWater = true;
             } else if (path == null && !args[i].StartsWith("--", StringComparison.Ordinal)) {
                 path = args[i];
             } else {
                 throw new ArgumentException(usage);
             }
         }
-        return (path, updateHz ?? 60);
+        return (path, updateHz ?? 60, skipWater);
     }
 
     private static void StopSources(SourceScheduler scheduler, Heartbeat heartbeat) {

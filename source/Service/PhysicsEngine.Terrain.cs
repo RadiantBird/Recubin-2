@@ -6,6 +6,7 @@ using BepuPhysics.Collidables;
 namespace Recubin;
 
 internal partial class PhysicsEngine {
+    internal const int WaterRenderThrottleVisits = 2048;
     private readonly List<SmoothTerrain> terrains = new();
     private readonly Dictionary<SmoothTerrain,TerrainPhysics> terrainPhysics = new();
     private readonly HashSet<CollidableReference> terrainCollidables = new();
@@ -60,6 +61,18 @@ internal partial class PhysicsEngine {
                 ReportTerrainFailure(terrain,state,error);
             }
         }
+    }
+
+    internal bool ShouldThrottleWaterRendering(bool alreadyThrottled) {
+        long pending = 0;
+        foreach (var terrain in terrains) {
+            if (!terrainPhysics.TryGetValue(terrain, out var state) || state.Error != null || !terrain.HasRunningFluid) continue;
+            // Stay throttled between fluid steps until every running terrain is idle.
+            if (alreadyThrottled) return true;
+            pending += terrain.PendingFluidVisits;
+            if (pending >= WaterRenderThrottleVisits) return true;
+        }
+        return false;
     }
 
     internal bool ProcessPendingFluid(double idleSeconds) {

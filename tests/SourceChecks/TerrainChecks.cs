@@ -19,8 +19,12 @@ internal static class TerrainChecks {
                 Fluid(Path.Combine(directory.FullName,$"water-{Guid.NewGuid():N}.sterrain"),gravity);
             }
             CrossChunkFluid(Path.Combine(directory.FullName,"cross-chunk.sterrain"));
+            SmallFluidTransfers(Path.Combine(directory.FullName,"small-fluid-transfers.sterrain"));
+            GravityDrainsSmallVolumes(Path.Combine(directory.FullName,"fluid-gravity-drain.sterrain"), sideways: false);
+            GravityDrainsSmallVolumes(Path.Combine(directory.FullName,"fluid-oblique-drain.sterrain"), sideways: true);
             FluidWorkCarryover(Path.Combine(directory.FullName,"fluid-carryover.sterrain"));
             FluidCadence(Path.Combine(directory.FullName,"fluid-cadence.sterrain"));
+            WaterRenderThrottle(Path.Combine(directory.FullName,"fluid-render-throttle.sterrain"));
             ParallelFluid(Path.Combine(directory.FullName,"parallel-fluid.sterrain"));
             SampleScenes(directory.FullName);
             Console.WriteLine(render ? "Terrain, water and GPU readback checks passed." : "Terrain and water checks passed.");
@@ -421,6 +425,125 @@ internal static class TerrainChecks {
         } finally {
             terrain.DiscardChanges();
         }
+    }
+
+    private static void WaterRenderThrottle(string path) {
+        Require(Recubin.Program.ParseArguments([]) == (null, 60, false), "water render skipping is opt-in");
+        Require(Recubin.Program.ParseArguments(["--skip-water", "dam.rcbn", "--hz", "240"]) == ("dam.rcbn", 240, true),
+            "water render skipping composes with the scene and update rate");
+        Throws<ArgumentException>(() => Recubin.Program.ParseArguments(["--skip-water", "--skip-water"]));
+
+        var world = new Workspace { Gravity = -Vector3.UnitY };
+        var bounds = Box(0,0,0,15,15,15);
+        var terrain = Create(path,bounds);
+        terrain.Parent = world;
+        try {
+            terrain.SetVoxels(bounds,Water(1));
+            using var physics = new PhysicsEngine(world);
+            Require(!physics.ShouldThrottleWaterRendering(false), "no scheduled water starts at normal rendering speed");
+            physics.Update(PhysicsEngine.StepDuration);
+            physics.Update(PhysicsEngine.StepDuration);
+            terrain.ProcessFluidSlice(deadline: 0);
+            Require(physics.ShouldThrottleWaterRendering(false), "a large water backlog starts render throttling");
+
+            // Give each slice a small, deterministic work budget to exercise the low-work tail.
+            for (int slice = 0; slice < TerrainChunk.CellCount && physics.ShouldThrottleWaterRendering(false); slice++) {
+                terrain.ProcessFluidSlice(deadline: 0);
+            }
+            Require(!physics.ShouldThrottleWaterRendering(false) && physics.ShouldThrottleWaterRendering(true),
+                "an already throttled scene stays throttled below the entry threshold");
+            for (int slice = 0; slice < TerrainChunk.CellCount && terrain.HasRunningFluid; slice++) {
+                terrain.ProcessFluidSlice(deadline: 0);
+            }
+            Require(!terrain.HasRunningFluid && !physics.ShouldThrottleWaterRendering(true),
+                "a settled reservoir restores normal rendering");
+        } finally {
+            terrain.DiscardChanges();
+        }
+    }
+
+    private static void SmallFluidTransfers(string path) {
+        var world = new Workspace { Gravity = -Vector3.UnitY };
+        var region = Box(-1,0,0,1,0,0);
+        var gate = Box(1,0,0,1,0,0);
+        VoxelCoord left = new(-1,0,0), right = new(0,0,0);
+        var terrain = Create(path,region);
+        terrain.Parent = world;
+        try {
+            terrain.Fill(gate,TerrainMaterial.Concrete,WallColor);
+            terrain.SetVoxel(left,Water(32768f / ushort.MaxValue));
+            terrain.SetVoxel(right,Water(32442f / ushort.MaxValue));
+            Settle();
+            Require(Amount(terrain.GetVoxel(left)) == 32768 && Amount(terrain.GetVoxel(right)) == 32442,
+                "a 163-unit transfer sleeps and retains both cell amounts");
+
+            terrain.SetVoxel(left,Water(32770f / ushort.MaxValue));
+            Settle();
+            Require(Amount(terrain.GetVoxel(left)) == 32606 && Amount(terrain.GetVoxel(right)) == 32606,
+                "a 164-unit transfer crosses the seam after a nearby liquid edit");
+
+            terrain.Carve(gate);
+            Settle();
+            Require(terrain.GetVoxel(new(1,0,0)).FluidLevel > 0, "opening the gate wakes settled water");
+            Require(terrain.GetVoxels(region).Sum(cell => Amount(cell.Value)) == 65212,
+                "sleeping and resuming flow preserves exact integer volume");
+        } finally {
+            terrain.DiscardChanges();
+        }
+
+        void Settle() {
+            for (int i = 0; i < 64 && terrain.FluidActive; i++) terrain.StepFluid(world);
+            Require(!terrain.FluidActive && terrain.PendingFluidVisits == 0, "small transfers drain the active frontier");
+        }
+
+        static int Amount(Voxel voxel) => (int)MathF.Round(voxel.FluidLevel * ushort.MaxValue);
+    }
+
+    private static void GravityDrainsSmallVolumes(string path, bool sideways) {
+        var world = new Workspace { Gravity = sideways ? new(1,-0.5f,0) : -Vector3.UnitY };
+        VoxelCoord source = sideways ? new(-1,0,0) : new(0,0,0);
+        VoxelCoord lower = sideways ? new(0,0,0) : new(0,-1,0);
+        VoxelCoord end = sideways ? new(1,0,0) : new(0,-2,0);
+        var region = sideways ? new VoxelBounds(source,end) : new VoxelBounds(end,source);
+        var terrain = Create(path,region);
+        terrain.Parent = world;
+        try {
+            terrain.Fill(region,TerrainMaterial.Concrete,WallColor);
+            terrain.Carve(new VoxelBounds(source,source));
+            terrain.SetVoxel(source,Water(1f / ushort.MaxValue));
+            Settle();
+            Require(Amount(source) == 1, "solid ground supports the small water volume");
+
+            terrain.Carve(region);
+            Settle();
+            Require(Amount(source) == 0 && Amount(lower) == 0 && Amount(end) == 1,
+                "one unit drains after removing its support, including across a chunk boundary");
+
+            terrain.SetVoxel(end,Voxel.Empty);
+            terrain.Fill(new VoxelBounds(end,end),TerrainMaterial.Concrete,WallColor);
+            terrain.SetVoxel(lower,Water(32000f / ushort.MaxValue));
+            terrain.SetVoxel(source,Water(3f / ushort.MaxValue));
+            Settle();
+            Require(Amount(source) == 0 && Amount(lower) == 32003,
+                "a small volume drains completely into existing water");
+
+            if (!sideways) {
+                terrain.SetVoxel(lower,Water((ushort.MaxValue - 2f) / ushort.MaxValue));
+                terrain.SetVoxel(source,Water(3f / ushort.MaxValue));
+                Settle();
+                Require(Amount(source) == 1 && Amount(lower) == ushort.MaxValue,
+                    "a small amount can fill a downhill cell exactly, retaining excess above");
+            }
+        } finally {
+            terrain.DiscardChanges();
+        }
+
+        void Settle() {
+            for (int i = 0; i < 64 && terrain.FluidActive; i++) terrain.StepFluid(world);
+            Require(!terrain.FluidActive, "gravity drainage settles");
+        }
+
+        int Amount(VoxelCoord cell) => (int)MathF.Round(terrain.GetVoxel(cell).FluidLevel * ushort.MaxValue);
     }
 
     private static void CrossChunkFluid(string path) {
