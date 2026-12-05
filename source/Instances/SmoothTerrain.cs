@@ -195,7 +195,7 @@ public sealed partial class SmoothTerrain : Resource {
                     solidChanged |= old.Density != next.Density || !old.Color.Equals(next.Color) || old.Material != next.Material;
                     if (old.Fluid != next.Fluid || old.Amount != next.Amount || (old.Density > 0) != (next.Density > 0)) {
                         fluidChanged = true;
-                        if (next.Amount != 0) target.Activate(cell);
+                        if (next.Amount != 0) target.Activate(cell, priority: true);
                         WakeNeighbors(cell);
                     }
                 }

@@ -75,14 +75,17 @@ internal static class TerrainChecks {
             store.Activate(left);
         });
         Throws<IOException>(() => store.AtomicEdit(() => {
-            Require(store.PopActiveCells(1).SequenceEqual(new[] { left }), "queue starts in activation order");
-            store.Activate(left);
-            store.Activate(added);
-            Require(store.PopActiveCells(2).SequenceEqual(new[] { right, left }), "popped cell can rejoin the tail");
+            store.Activate(right, priority: true);
+            Require(store.TryPopActiveCell(preferFront: true, out var first) && first == right, "promotion moves work to the front lane");
+            store.Activate(right, priority: true);
+            store.Activate(added, priority: true);
+            Require(store.TryPopActiveCell(preferFront: false, out var next) && next == left, "regular work still receives a turn");
             throw new IOException("Simulated terrain edit failure.");
         }));
         store.AtomicEdit(() => {
-            Require(store.PopActiveCells(4).SequenceEqual(new[] { left, right }), "rollback restores queue order and removes new work");
+            Require(store.TryPopActiveCell(preferFront: true, out var first) && first == left &&
+                store.TryPopActiveCell(preferFront: true, out var next) && next == right,
+                "rollback restores order and priority and removes new work");
         });
         Require(!store.HasActiveCells, "frontier drains across chunk boundaries");
     }

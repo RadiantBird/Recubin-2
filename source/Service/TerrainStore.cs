@@ -1,4 +1,3 @@
-using System.Collections;
 using Microsoft.Data.Sqlite;
 using System.IO.Compression;
 
@@ -185,9 +184,10 @@ internal sealed class TerrainStore : IDisposable {
         bool populated = false;
         int flags = 0;
         foreach (TerrainCell cell in chunk.Cells) {
-            populated |= cell != TerrainCell.Empty;
+            populated = populated || cell != TerrainCell.Empty;
             if (cell.Density > 0) flags |= 1;
             if (cell.Amount != 0) flags |= 2;
+            if (flags == 3) break;
         }
         var dirty = new DirtyChunk(populated ? chunk : TerrainChunk.Empty, flags, populated);
         Remember(key, dirty.Chunk);
@@ -284,63 +284,73 @@ internal sealed class TerrainStore : IDisposable {
         command.ExecuteNonQuery();
     }
 
-    private sealed class ActiveChunk {
-        internal readonly BitArray Cells = new(TerrainChunk.CellCount);
-        internal int Count;
-    }
+    private readonly LinkedList<VoxelCoord> activeCells = new();
+    private readonly LinkedList<VoxelCoord> frontCells = new();
+    private readonly Dictionary<VoxelCoord, LinkedListNode<VoxelCoord>> queuedCells = new();
+    private readonly List<(LinkedListNode<VoxelCoord> Node, LinkedList<VoxelCoord>? OldLane,
+        LinkedListNode<VoxelCoord>? OldNext)> frontierUndo = new();
 
-    private readonly Queue<VoxelCoord> activeCells = new();
-    private readonly Dictionary<VoxelCoord, ActiveChunk> activeChunks = new();
-    private readonly List<VoxelCoord> poppedDuringEdit = new(512);
-
-    internal bool HasActiveCells => activeCells.Count != 0;
+    internal bool HasActiveCells => queuedCells.Count != 0;
 
     internal void ClearActiveCells() {
         activeCells.Clear();
-        activeChunks.Clear();
+        frontCells.Clear();
+        queuedCells.Clear();
     }
 
-    internal void Activate(VoxelCoord cell) {
-        var key = TerrainChunk.Key(cell);
-        if (!activeChunks.TryGetValue(key, out var chunk)) activeChunks.Add(key, chunk = new ActiveChunk());
-        int index = TerrainChunk.Index(cell);
-        if (chunk.Cells[index]) return;
-        chunk.Cells[index] = true;
-        chunk.Count++;
-        activeCells.Enqueue(cell);
-    }
-
-    internal List<VoxelCoord> PopActiveCells(int count) {
-        var result = new List<VoxelCoord>(Math.Min(count, activeCells.Count));
-        while (result.Count < count && activeCells.TryDequeue(out var cell)) {
-            var key = TerrainChunk.Key(cell);
-            var chunk = activeChunks[key];
-            chunk.Cells[TerrainChunk.Index(cell)] = false;
-            if (--chunk.Count == 0) activeChunks.Remove(key);
-            result.Add(cell);
+    internal void Activate(VoxelCoord cell, bool priority = false) {
+        if (queuedCells.TryGetValue(cell, out var node)) {
+            if (!priority || node.List == frontCells) return;
+            RecordFrontierChange(node);
+            activeCells.Remove(node);
+            frontCells.AddLast(node);
+            return;
         }
-        poppedDuringEdit.AddRange(result);
-        return result;
+        node = new LinkedListNode<VoxelCoord>(cell);
+        RecordFrontierChange(node);
+        (priority ? frontCells : activeCells).AddLast(node);
+        queuedCells.Add(cell, node);
+    }
+
+    internal bool TryPopActiveCell(bool preferFront, out VoxelCoord cell) {
+        var node = preferFront ? frontCells.First ?? activeCells.First : activeCells.First ?? frontCells.First;
+        if (node == null) {
+            cell = default;
+            return false;
+        }
+        cell = node.Value;
+        RecordFrontierChange(node);
+        node.List!.Remove(node);
+        queuedCells.Remove(cell);
+        return true;
+    }
+
+    private void RecordFrontierChange(LinkedListNode<VoxelCoord> node) {
+        if (transaction != null) frontierUndo.Add((node, node.List, node.Next));
     }
 
     internal void AtomicEdit(Action action) {
-        int originalCount = activeCells.Count;
         try {
             InTransaction(deferred: true, () => {
                 CheckRevision();
                 action();
             });
         } catch {
-            // New entries always go to the tail. Restore only work present before the edit,
-            // including cells already popped, so a failed SQLite write can be retried.
-            int popped = Math.Min(originalCount, poppedDuringEdit.Count);
-            var remaining = activeCells.Take(originalCount - popped).ToArray();
-            ClearActiveCells();
-            for (int i = 0; i < popped; i++) Activate(poppedDuringEdit[i]);
-            foreach (var cell in remaining) Activate(cell);
+            // Reverse frontier operations without copying the entire queue.
+            for (int i = frontierUndo.Count - 1; i >= 0; i--) {
+                var (node, oldLane, oldNext) = frontierUndo[i];
+                node.List?.Remove(node);
+                if (oldLane == null) {
+                    queuedCells.Remove(node.Value);
+                } else {
+                    if (oldNext == null) oldLane.AddLast(node);
+                    else oldLane.AddBefore(oldNext, node);
+                    queuedCells[node.Value] = node;
+                }
+            }
             throw;
         } finally {
-            poppedDuringEdit.Clear();
+            frontierUndo.Clear();
         }
     }
 
