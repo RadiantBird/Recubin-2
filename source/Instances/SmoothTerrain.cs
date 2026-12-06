@@ -207,7 +207,8 @@ public sealed partial class SmoothTerrain : Resource {
             foreach (var key in TerrainChunk.Keys(bounds.ChunkBounds)) {
                 TerrainChunk before = target.Read(key);
                 TerrainChunk? after = null;
-                bool solidChanged = false, fluidChanged = false;
+                uint solidAffected = 0, collisionAffected = 0;
+                bool fluidChanged = false;
                 foreach (var cell in CellsInChunk(key, bounds, sphere)) {
                     int index = TerrainChunk.Index(cell);
                     TerrainCell old = before.Cells[index];
@@ -215,7 +216,11 @@ public sealed partial class SmoothTerrain : Resource {
                     if (old == next) continue;
                     (after ??= before.Copy()).Cells[index] = next;
                     bool densityChanged = old.Density != next.Density;
-                    solidChanged |= densityChanged || !old.Color.Equals(next.Color) || old.Material != next.Material;
+                    if (densityChanged || !old.Color.Equals(next.Color) || old.Material != next.Material) {
+                        uint affected = SolidMeshDependents(index);
+                        solidAffected |= affected;
+                        if (densityChanged) collisionAffected |= affected;
+                    }
                     fluidChanged |= densityChanged;
                     if (old.Fluid != next.Fluid || old.Amount != next.Amount || (old.Density > 0) != (next.Density > 0)) {
                         fluidChanged = true;
@@ -225,7 +230,7 @@ public sealed partial class SmoothTerrain : Resource {
                 }
                 if (after == null) continue;
                 target.Stage(key, after);
-                InvalidateMeshes(key, solidChanged, fluidChanged);
+                InvalidateMeshes(key,solidAffected,collisionAffected,fluidChanged);
             }
         });
     }

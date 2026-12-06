@@ -234,6 +234,7 @@ internal partial class PhysicsEngine : Service, IDisposable {
 
     public void Dispose() {
         Instance.TreeChanged -= OnTerrainTreeChanged;
+        DisposeTerrainPrefetch();
         foreach (var terrain in terrainPhysics.Keys.ToArray()) RemoveTerrain(terrain);
         simulation.Dispose();
         foreach (var workerPool in terrainMeshWorkerPools) workerPool?.Clear();

@@ -143,6 +143,7 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
         windowResetFlags = vsync ? (uint)ResetFlags.Vsync : 0;
         settings.Reset = windowResetFlags;
         InitializeGraphics(settings, 0x303080ff);
+        InitializeMotionBlur(OperatingSystem.IsWindows() ? "d3d12" : "opengl");
         if (TerrainProfile.Enabled) Graphics.SetDebug((uint)DebugFlags.Profiler, new(ushort.MaxValue), 0);
     }
 
@@ -215,8 +216,12 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
     public void draw() {
         if (!drawable) return;
         using var timing = TerrainProfile.Measure("render_frame");
-        DrawScene((ushort)swapChain.Width, (ushort)swapChain.Height, preserveAlpha: false);
-        DrawGui((ushort)swapChain.Width, (ushort)swapChain.Height);
+        ushort width = (ushort)swapChain.Width, height = (ushort)swapChain.Height;
+        RecordDrawRate();
+        BeginMotionBlur(width,height);
+        DrawScene(width,height,preserveAlpha:false);
+        DrawMotionBlur(width,height);
+        DrawGui(width,height,showFps:true);
         using (TerrainProfile.Measure("bgfx_frame")) Graphics.Frame(0);
         if (TerrainProfile.Enabled) RecordGpuTimings();
     }
@@ -236,6 +241,7 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
             double elapsed = (view.GpuTimeEnd - view.GpuTimeBegin) * milliseconds;
             if (view.View < MaxShadowFaces) shadows += elapsed;
             else if (view.View == SceneView) TerrainProfile.Record("gpu_scene", elapsed);
+            else if (view.View == MotionBlurView) TerrainProfile.Record("gpu_motion_blur", elapsed);
         }
         if (shadows > 0) TerrainProfile.Record("gpu_shadows", shadows);
     }
@@ -322,6 +328,7 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
     public void shutdown() {
         try {
             if (bgfxInitialized) {
+                ReleaseMotionBlur();
                 ReleaseGui();
                 ReleaseEditorTarget();
                 FreeTerrain();

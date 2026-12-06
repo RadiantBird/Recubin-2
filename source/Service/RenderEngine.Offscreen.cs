@@ -19,6 +19,7 @@ internal unsafe partial class RenderEngine {
         Camera = camera;
         cacheDirty = true;
         ResetGuiScene();
+        motionHistoryValid = false;
     }
 
     internal void InitializeViewport(IntPtr externalContext = default) {

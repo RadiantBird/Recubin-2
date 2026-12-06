@@ -191,7 +191,7 @@ public sealed partial class SmoothTerrain {
         seedWetChunks = nextSeed;
         pendingFluidVisits = target.HasActiveCells ? remaining : 0;
         fluidVisitTurn = turn;
-        foreach (var key in edited.Keys) InvalidateMeshes(key, solid: false, fluid: true);
+        foreach (var key in edited.Keys) InvalidateMeshes(key,solidAffected:0,collisionAffected:0,fluid:true);
         if (eligible && processed > 0) {
             double cost = (Stopwatch.GetTimestamp() - started) / (double)processed;
             ref double average = ref (parallelMode ? ref parallelCostPerCell : ref serialCostPerCell);

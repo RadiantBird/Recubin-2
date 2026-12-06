@@ -203,13 +203,33 @@ internal static class TerrainChecks {
             terrain.Fill(Box(49,-2,1,54,0,5),TerrainMaterial.Rock,RockColor);
             TerrainMesh distant = terrain.SolidMesh(new(3,0,0));
 
+            var solidEdits = new HashSet<VoxelCoord?>();
+            var collisionEdits = new HashSet<VoxelCoord?>();
+            terrain.GeometryChanged += (key,solid,_) => { if (solid) solidEdits.Add(key); };
+            terrain.CollisionGeometryChanged += key => collisionEdits.Add(key);
+            var seam = new VoxelCoord(15,0,5);
+            var beforePaint = terrain.GetVoxel(seam);
+            terrain.SetVoxel(seam,beforePaint with { Color = new Color3(0.9f,0.2f,0.1f) });
+            Require(solidEdits.Contains(new VoxelCoord(1,0,0)) && collisionEdits.Count == 0,
+                "painting a sampled boundary updates rendering only");
+            terrain.SetVoxel(seam,beforePaint);
+            left = terrain.SolidMesh(new(-1,0,0));
+            right = terrain.SolidMesh(default);
+            neighbor = terrain.SolidMesh(new(1,0,0));
+            terrain.Fill(Box(6,4,6,8,6,8),TerrainMaterial.Rock,RockColor);
+            solidEdits.Clear();
+            terrain.Carve(Box(6,4,6,8,6,8));
+            Require(solidEdits.SetEquals([default(VoxelCoord)]) && collisionEdits.SetEquals([default(VoxelCoord)]),
+                "an interior density edit only invalidates its own solid mesh and collider");
+
             var floorTarget = new Cube { Name="Falling",Parent=workspace,Position=new(0,4,0),Size=Vector3.One };
             using (var physics = new PhysicsEngine(workspace)) {
                 for (int i=0;i<160;i++) physics.Update(1f/60);
                 Require(floorTarget.WorldPosition.Y is > 0.75f and < 1.3f,$"Bepu supports the Cube (Y={floorTarget.WorldPosition.Y})");
                 terrain.Carve(Box(-2,-2,-2,2,0,2));
-                Require(!ReferenceEquals(right,terrain.SolidMesh(default)) && !ReferenceEquals(neighbor,terrain.SolidMesh(new(1,0,0))),
-                    "editing a seam invalidates both affected chunks");
+                Require(!ReferenceEquals(right,terrain.SolidMesh(default)) && !ReferenceEquals(left,terrain.SolidMesh(new(-1,0,0))),
+                    "editing a seam invalidates both chunks sharing its samples");
+                Require(ReferenceEquals(neighbor,terrain.SolidMesh(new(1,0,0))),"editing the opposite seam keeps this neighbor cached");
                 Require(ReferenceEquals(distant,terrain.SolidMesh(new(3,0,0))),"unaffected mesh remains cached");
                 for (int i=0;i<25;i++) physics.Update(1f/60);
                 Require(floorTarget.WorldPosition.Y < -2,"carving drops a sleeping Cube");

@@ -28,8 +28,15 @@ internal sealed class ApplicationInput {
             case SDL.EventType.KeyDown or SDL.EventType.KeyUp when input.Key.WindowID == windowId:
                 if (input.Key.Repeat || MapKey(input.Key.Scancode) is not { } key) break;
                 if (input.Type == (uint)SDL.EventType.KeyDown) {
-                    if (keys.Add(key)) KeyPressed.Dispatch(key);
-                } else if (keys.Remove(key)) KeyReleased.Dispatch(key);
+                    if (keys.Add(key)) {
+                        if (TerrainProfile.Enabled) TerrainProfile.Record($"key_down/{key}");
+                        using var timing = key == Key.R ? TerrainProfile.Measure("input_r_dispatch") : default;
+                        KeyPressed.Dispatch(key);
+                    }
+                } else if (keys.Remove(key)) {
+                    if (TerrainProfile.Enabled) TerrainProfile.Record($"key_up/{key}");
+                    KeyReleased.Dispatch(key);
+                }
                 break;
             case SDL.EventType.MouseButtonDown or SDL.EventType.MouseButtonUp when input.Button.WindowID == windowId:
                 MousePosition = new Vector2(input.Button.X, input.Button.Y);

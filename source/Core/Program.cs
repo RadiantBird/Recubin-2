@@ -41,7 +41,7 @@ internal static class Program {
                 }
 
                 double updateInterval = 1.0 / updateHz;
-                const double drawInterval = 1.0 / 60;
+                const double drawInterval = 1.0 / 30;
                 const double slowDrawInterval = 1;
                 var clock = Stopwatch.StartNew();
                 double nextUpdate = 0, nextDraw = 0, lastDraw = double.NegativeInfinity;
@@ -59,6 +59,8 @@ internal static class Program {
                         using (TerrainProfile.Measure("physics_update")) physics.Update(PhysicsEngine.StepDuration);
                         if (profile != null && user.Root is { } root) {
                             Vector3 position = root.WorldPosition;
+                            TerrainProfile.Record("character_x_stud", position.X);
+                            TerrainProfile.Record("character_z_stud", position.Z);
                             TerrainProfile.Record("character_height_stud", user.GravityCenter is { } center
                                 ? Vector3.Distance(position, center) : position.Y);
                         }
@@ -88,6 +90,7 @@ internal static class Program {
                     double fluidSlack = Math.Min(drawSlack, updateSlack > 0 ? updateSlack + updateInterval : updateSlack);
                     if (physics.ProcessPendingFluid(fluidSlack)) continue;
                     double delay = Math.Min(updateSlack, drawSlack);
+                    if (delay >= 0.002 && physics.TryStartTerrainPrefetch()) continue;
                     if (delay > 0) SDL.DelayPrecise((ulong)(delay * 1_000_000_000));
                 }
                 return 0;

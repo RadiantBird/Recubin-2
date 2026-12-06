@@ -6,7 +6,7 @@ using Graphics = Bgfx.Net.Bgfx;
 namespace Recubin;
 
 internal unsafe partial class RenderEngine {
-    private const ushort GuiView = SceneView + 1;
+    private const ushort GuiView = MotionBlurView + 1;
     private GuiLayout? guiLayout;
     private IntPtr guiContext;
     private ProgramHandle guiProgram;
@@ -59,10 +59,10 @@ internal unsafe partial class RenderEngine {
         return Byte(color.R) | (Byte(color.G) << 8) | (Byte(color.B) << 16) | (Byte(alpha) << 24);
     }
 
-    private void DrawGui(ushort width, ushort height) {
+    private void DrawGui(ushort width, ushort height, bool showFps = false) {
         if (guiLayout == null || guiContext == IntPtr.Zero) return;
         var items = guiLayout.GetItems(new Vector2(width, height));
-        if (items.Count == 0) return;
+        if (items.Count == 0 && !showFps) return;
         ImGui.SetCurrentContext(guiContext);
         var io = ImGui.GetIO();
         io.DisplaySize = new Vector2(width, height);
@@ -83,6 +83,13 @@ internal unsafe partial class RenderEngine {
                 draw.AddText(ImGui.GetFont(), text.TextSize * height / 720f, min, GuiColor(text.TextColor), text.Text);
                 draw.PopClipRect();
             }
+        }
+        if (showFps) {
+            Vector2 size = ImGui.CalcTextSize(fpsText);
+            Vector2 padding = new(9,5);
+            Vector2 topLeft = new(MathF.Max(0,width-size.X-2*padding.X-10),10);
+            draw.AddRectFilled(topLeft,topLeft+size+2*padding,0xd8201820,4);
+            draw.AddText(topLeft+padding,lowFps ? 0xff96b5ff : 0xfff3f3f3,fpsText);
         }
         ImGui.Render();
         var data = ImGui.GetDrawData();

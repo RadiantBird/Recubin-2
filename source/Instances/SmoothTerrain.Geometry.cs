@@ -14,6 +14,7 @@ public sealed partial class SmoothTerrain {
     }
 
     internal event Action<VoxelCoord?, bool, bool>? GeometryChanged;
+    internal event Action<VoxelCoord?>? CollisionGeometryChanged;
     internal TerrainChunk ReadChunk(VoxelCoord key) => Store.Read(key);
     internal Vector3 ChunkOrigin(VoxelCoord key) => Origin + TerrainChunk.Start(key).Vector * CellSize;
 
@@ -83,16 +84,34 @@ public sealed partial class SmoothTerrain {
         return entry;
     }
 
-    private void InvalidateMeshes(VoxelCoord key, bool solid, bool fluid) {
-        if (!solid && !fluid) return;
-        // The mesher's sample halo can reference up to one neighboring chunk on any axis.
-        for (int z=-1;z<=1;z++) for (int y=-1;y<=1;y++) for (int x=-1;x<=1;x++) {
-            var affected = new VoxelCoord(key.X+x,key.Y+y,key.Z+z);
-            if (geometry.TryGetValue(affected,out var entry)) {
+    private static uint SolidMeshDependents(int index) {
+        var local = TerrainChunk.CellAt(default,index);
+        uint affected = 1u << 13;
+        // The solid mesher samples -1 through Size + 1 on each axis for shared normals.
+        affected |= NeighborsOnAxis(local.X,affected,1);
+        affected |= NeighborsOnAxis(local.Y,affected,3);
+        affected |= NeighborsOnAxis(local.Z,affected,9);
+        return affected;
+
+        static uint NeighborsOnAxis(int coordinate, uint current, int stride) =>
+            coordinate <= 1 ? current >> stride :
+            coordinate == TerrainChunk.Size - 1 ? current << stride : 0;
+    }
+
+    private void InvalidateMeshes(VoxelCoord key, uint solidAffected, uint collisionAffected, bool fluid) {
+        // Liquid surface samples may depend on neighboring chunks even when their own cells are dry.
+        uint affected = fluid ? (1u << 27) - 1 : solidAffected;
+        for (; affected != 0; affected &= affected - 1) {
+            int bit = BitOperations.TrailingZeroCount(affected);
+            uint mask = 1u << bit;
+            var owner = new VoxelCoord(key.X+bit%3-1,key.Y+bit/3%3-1,key.Z+bit/9-1);
+            bool solid = (solidAffected & mask) != 0;
+            if (geometry.TryGetValue(owner,out var entry)) {
                 if (solid) entry.Far = entry.Solid = null;
                 if (fluid) entry.Fluid = null;
             }
-            GeometryChanged?.Invoke(affected,solid,fluid);
+            GeometryChanged?.Invoke(owner,solid,fluid);
+            if ((collisionAffected & mask) != 0) CollisionGeometryChanged?.Invoke(owner);
         }
     }
 
@@ -100,5 +119,6 @@ public sealed partial class SmoothTerrain {
         geometry.Clear();
         meshLru.Clear();
         GeometryChanged?.Invoke(null,true,true);
+        CollisionGeometryChanged?.Invoke(null);
     }
 }
