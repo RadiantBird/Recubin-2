@@ -8,6 +8,7 @@ internal unsafe partial class RenderEngine {
     private const int TerrainUploadBudget = 6;
     private const int TerrainGpuLimit = 384;
     private const int LiquidUploadsPerFrame = 2;
+    private const int LiquidMeshChecksPerFrame = 8;
     private static readonly TimeSpan LiquidRefreshInterval = TimeSpan.FromMilliseconds(150);
     private readonly List<SmoothTerrain> terrains = new();
     private readonly Dictionary<SmoothTerrain,TerrainView> terrainViews = new();
@@ -34,6 +35,7 @@ internal unsafe partial class RenderEngine {
         internal HashSet<VoxelCoord> SolidKeys = new(), FluidKeys = new();
         internal VoxelBounds? Range;
         internal bool SolidIndexDirty = true, FluidIndexDirty = true;
+        internal bool LiquidHalo;
         internal string? Error;
         internal required Action<VoxelCoord?,bool,bool> Changed;
     }
@@ -149,15 +151,17 @@ internal unsafe partial class RenderEngine {
             view.SolidKeys = terrain.MeshCandidates(range,solid:true,fluid:false);
             view.SolidIndexDirty = false;
         }
-        if (view.FluidIndexDirty || rangeChanged) {
-            view.FluidKeys = terrain.MeshCandidates(range,solid:false,fluid:true);
+        Vector3 down = terrain.FluidDown(workspace);
+        bool liquidHalo = terrain.FluidGravityCenter.HasValue || down != Vector3.Zero;
+        if (view.FluidIndexDirty || rangeChanged || view.LiquidHalo != liquidHalo) {
+            view.FluidKeys = terrain.MeshCandidates(range,solid:false,fluid:true,liquidHalo:liquidHalo);
+            view.LiquidHalo = liquidHalo;
             view.FluidIndexDirty = false;
         }
         view.Range = range;
 
         float scale = terrain.CellSize;
         float width = scale*TerrainChunk.Size;
-        Vector3 down = terrain.FluidDown(workspace);
         var selected = view.SolidKeys.Union(view.FluidKeys)
             .Select(key => {
                 Vector3 position = terrain.ChunkOrigin(key);
@@ -175,13 +179,33 @@ internal unsafe partial class RenderEngine {
         }
 
         // Give new chunks and the longest-waiting visible meshes the first slots.
-        var liquidUploads = selected.Where(candidate => candidate.Visible && view.FluidKeys.Contains(candidate.Key))
+        var liquidRequests = selected.Where(candidate => candidate.Visible && view.FluidKeys.Contains(candidate.Key))
             .Select(candidate => (candidate.Key, Buffer: view.Buffers.GetValueOrDefault(candidate.Key)))
             .Where(item => item.Buffer is not { FluidReady: true } || (
                 (item.Buffer.FluidDirty || item.Buffer.Down != down) &&
                 TerrainClock.GetElapsedTime(item.Buffer.LastFluidUpload,now) >= LiquidRefreshInterval))
             .OrderBy(item => item.Buffer is { FluidReady: true } buffer ? buffer.LastFluidUpload : long.MinValue)
-            .Take(liquidBudget).Select(item => item.Key).ToHashSet();
+            .Take(LiquidMeshChecksPerFrame);
+        var liquidUploads = new Dictionary<VoxelCoord,TerrainMesh>();
+        foreach (var (key, existing) in liquidRequests) {
+            if (liquidBudget == 0) break;
+            bool slotsFilled = liquidUploads.Count == liquidBudget;
+            if (slotsFilled && terrain.ReadChunk(key).GetFluidOccupancy().WetCells != 0) continue;
+            TerrainMesh mesh = terrain.FluidMesh(key,down);
+            if (mesh.Indices.Length != 0) {
+                if (!slotsFilled) liquidUploads.Add(key,mesh);
+                continue;
+            }
+
+            // Halo candidates can be empty. Resolving them doesn't use a GPU upload slot.
+            var buffer = existing;
+            if (buffer == null) view.Buffers.Add(key,buffer = new());
+            Release(buffer,solid:false,fluid:true);
+            buffer.FluidReady = true;
+            buffer.FluidDirty = false;
+            buffer.Down = down;
+            buffer.LastFluidUpload = now;
+        }
         int budget = TerrainUploadBudget;
         foreach (var candidate in selected
             .OrderByDescending(candidate => candidate.Visible)
@@ -231,10 +255,10 @@ internal unsafe partial class RenderEngine {
 
             bool fluidPending = !buffer.FluidReady || buffer.FluidDirty || buffer.Down != down;
             if (fluidPending) {
-                if (budget > 0 && liquidUploads.Contains(key)) {
+                if (budget > 0 && liquidUploads.TryGetValue(key,out var mesh)) {
                     liquidBudget--;
                     budget--;
-                    if (TryUploadTerrain(terrain.FluidMesh(key,down),out var replacement)) {
+                    if (TryUploadTerrain(mesh,out var replacement)) {
                         var previous = buffer.Liquid;
                         buffer.Liquid = replacement;
                         buffer.FluidReady = true;

@@ -59,20 +59,30 @@ internal sealed class TerrainChunk {
     private TerrainChunk(TerrainCell[] cells) => Cells = cells;
     internal TerrainChunk Copy() => new((TerrainCell[])Cells.Clone());
 
-    internal readonly record struct FluidOccupancy(int WetCells, bool Solid, bool HasDryData);
+    [Flags]
+    internal enum WetFaces {
+        None = 0, Left = 1, Right = 2, Bottom = 4, Top = 8, Back = 16, Front = 32
+    }
+
+    internal readonly record struct FluidOccupancy(int WetCells, bool Solid, bool HasDryData, WetFaces Halo);
     private FluidOccupancy? occupancy;
 
     internal FluidOccupancy GetFluidOccupancy() {
         if (occupancy is { } existing) return existing;
         int wet = 0;
         bool solid = false, dryData = false;
-        foreach (var cell in Cells) {
-            if (cell.Amount > 0) wet++;
+        WetFaces halo = WetFaces.None;
+        for (int i = 0; i < Cells.Length; i++) {
+            var cell = Cells[i];
+            if (cell.Amount > 0) {
+                wet++;
+                halo |= FluidHalo(i);
+            }
             solid |= cell.Density > 0;
             dryData |= cell.Density != -1 || cell.Material != TerrainMaterial.None ||
                 cell.Color.R != 0 || cell.Color.G != 0 || cell.Color.B != 0;
         }
-        var value = new FluidOccupancy(wet, solid, dryData);
+        var value = new FluidOccupancy(wet, solid, dryData, halo);
         occupancy = value;
         return value;
     }
@@ -85,7 +95,26 @@ internal sealed class TerrainChunk {
         var current = GetFluidOccupancy();
         int delta = (value.Amount > 0 ? 1 : 0) - (Cells[index].Amount > 0 ? 1 : 0);
         Cells[index] = value;
-        occupancy = current with { WetCells = current.WetCells + delta };
+        // A stale face only adds a mesh candidate. Clear it when the chunk drains.
+        int wet = current.WetCells + delta;
+        WetFaces halo = wet == 0 ? WetFaces.None : current.Halo;
+        if (delta > 0) halo |= FluidHalo(index);
+        occupancy = current with { WetCells = wet, Halo = halo };
+    }
+
+    private static WetFaces FluidHalo(int index) {
+        VoxelCoord local = CellAt(default, index);
+        // The solid support and the half-cell field each look across a cell boundary.
+        const int edge = 1;
+        const int opposite = Size - 1 - edge;
+        WetFaces sides = WetFaces.None;
+        if (local.X <= edge) sides |= WetFaces.Left;
+        if (local.X >= opposite) sides |= WetFaces.Right;
+        if (local.Y <= edge) sides |= WetFaces.Bottom;
+        if (local.Y >= opposite) sides |= WetFaces.Top;
+        if (local.Z <= edge) sides |= WetFaces.Back;
+        if (local.Z >= opposite) sides |= WetFaces.Front;
+        return sides;
     }
 
     // Arithmetic shift performs floor division, including at negative chunk boundaries.

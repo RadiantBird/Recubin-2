@@ -66,7 +66,8 @@ public partial class Workspace {
             Vector3 lower = isLiquid ? new(-0.5f) : Vector3.Zero;
             Vector3 upper = new(isLiquid ? TerrainChunk.Size - 0.5f : TerrainChunk.Size);
             RayCoordinates delta = ToLocal(direction, Vector3.Zero, new(scale), Matrix4x4.Identity);
-            foreach (VoxelCoord key in terrain.MeshCandidates(range, solid: !isLiquid, fluid: isLiquid)) {
+            bool liquidHalo = isLiquid && (terrain.FluidGravityCenter.HasValue || down != Vector3.Zero);
+            foreach (VoxelCoord key in terrain.MeshCandidates(range, solid: !isLiquid, fluid: isLiquid, liquidHalo: liquidHalo)) {
                 Vector3 chunkOrigin = terrain.ChunkOrigin(key);
                 if (!IsFinite(chunkOrigin)) continue;
                 var local = new RaySegment(ToLocal(origin, chunkOrigin, new(scale), Matrix4x4.Identity), delta);

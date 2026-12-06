@@ -27,6 +27,7 @@ internal static class TerrainChecks {
             FluidCadence(Path.Combine(directory.FullName,"fluid-cadence.sterrain"));
             WaterRenderThrottle(Path.Combine(directory.FullName,"fluid-render-throttle.sterrain"));
             ParallelFluid(Path.Combine(directory.FullName,"parallel-fluid.sterrain"));
+            ContinuousWater(Path.Combine(directory.FullName,"continuous-water.sterrain"));
             SampleScenes(directory.FullName);
             Console.WriteLine(render ? "Terrain, water and GPU readback checks passed." : "Terrain and water checks passed.");
         } finally {
@@ -640,6 +641,70 @@ internal static class TerrainChecks {
                 foreach (var terrain in terrains) terrain.DiscardChanges();
             }
         }
+    }
+
+    private static void ContinuousWater(string path) {
+        var workspace = new Workspace { Gravity = -Vector3.UnitY };
+        var terrain = new SmoothTerrain { FilePath = path, Parent = workspace };
+        var bounds = Box(-20, -20, -20, 35, 20, 20);
+        terrain.CreateData(fluidBounds: bounds);
+        try {
+            terrain.Fill(Box(10, 0, -5, 26, 0, 5), TerrainMaterial.Rock, RockColor);
+            terrain.SetVoxels(Box(12, 1, -3, 20, 1, 3), Water(1));
+            terrain.SetVoxels(Box(12, 2, -3, 20, 2, 3), Water(0.6f));
+            terrain.SetVoxels(Box(22, 1, -3, 26, 1, 3), Water(1));
+            terrain.SetVoxels(Box(22, 2, -3, 26, 2, 3), Water(0.6f));
+            foreach (float x in new[] { 14.75f, 15.49f, 15.5f, 15.51f, 16.25f }) {
+                var origin = new Vector3(x, 5, 0);
+                var hit = workspace.Raycast(origin, -6 * Vector3.UnitY);
+                Require(hit is { IsLiquid: true } && MathF.Abs(hit.Value.Position.Y - 2.1f) < 0.02f &&
+                    hit.Value.Normal.Y > 0.99f,"flat water stays level across the chunk boundary");
+                var solid = workspace.Raycast(origin, -6 * Vector3.UnitY, new() { IgnoreLiquids = true });
+                Require(solid is { IsLiquid: false } && solid.Value.Position.Y < 1,"the solid floor still wins when liquids are ignored");
+            }
+            Require(workspace.Raycast(new(21, 5, 0), -6 * Vector3.UnitY) is { IsLiquid: false },
+                "a dry cell separates the pools");
+
+            terrain.SetVoxels(Box(15, 4, 0, 16, 4, 0), Water(0.2f));
+            Require(workspace.Raycast(new(15.5f, 6, 0), -6 * Vector3.UnitY) is { IsLiquid: true } sheet &&
+                sheet.Position.Y > 3.5f && sheet.Position.Y < 4,"a thin airborne sheet remains visible across the boundary");
+            terrain.SetVoxels(Box(15, 4, 0, 16, 4, 0), Voxel.Empty);
+
+            var left = terrain.FluidMesh(new(0, 0, 0), -Vector3.UnitY);
+            var right = terrain.FluidMesh(new(1, 0, 0), -Vector3.UnitY);
+            var leftSeam = Seam(left, 15.5f, 0);
+            var rightSeam = Seam(right, -0.5f, 16);
+            Require(leftSeam.Length > 0 && rightSeam.Length > 0 &&
+                leftSeam.All(a => rightSeam.Any(b => Close(a, b))) &&
+                rightSeam.All(a => leftSeam.Any(b => Close(a, b))),"chunks share liquid boundary positions and normals");
+            var floor = new VoxelCoord(16, 0, 0);
+            terrain.SetVoxel(floor, terrain.GetVoxel(floor) with { Density = 0.7f });
+            Require(!ReferenceEquals(left, terrain.FluidMesh(new(0, 0, 0), -Vector3.UnitY)),
+                "a solid-density edit invalidates a neighboring liquid mesh");
+
+            terrain.SetVoxels(Box(10, 0, -5, 26, 2, 5), Voxel.Empty);
+            terrain.FluidGravityCenter = Vector3.Zero;
+            terrain.Fill(default(VoxelCoord), 14, TerrainMaterial.Rock, RockColor);
+            foreach (var (cell, voxel) in terrain.GetVoxels(default(VoxelCoord), 17.3f)) {
+                if (voxel.Density > 0) continue;
+                var point = new Vector3(cell.X, cell.Y, cell.Z);
+                terrain.SetVoxel(cell, Water(Math.Clamp(17.3f - point.Length(), 0, 1)));
+            }
+            foreach (var raw in new Vector3[] { new(1,0,0), new(1,1,1), new(15.5f,5,4), new(-15.5f,5,-4) }) {
+                Vector3 up = Vector3.Normalize(raw);
+                var hit = workspace.Raycast(up * 20, -10 * up);
+                Require(hit is { IsLiquid: true } && MathF.Abs(hit.Value.Position.Length() - 16.8f) < 0.12f &&
+                    Vector3.Dot(hit.Value.Normal, up) > 0.95f,"radial water follows a smooth equipotential");
+            }
+        } finally {
+            terrain.DiscardChanges();
+        }
+
+        static TerrainVertex[] Seam(TerrainMesh mesh, float x, float offset) =>
+            mesh.Indices.Distinct().Select(i => mesh.Vertices[i]).Where(v => MathF.Abs(v.Position.X - x) < 1e-6f && v.Position.Y > 2 && v.Position.Z is > 0 and < 2)
+                .Select(v => v with { Position = v.Position + new Vector3(offset, 0, 0) }).ToArray();
+        static bool Close(TerrainVertex a, TerrainVertex b) =>
+            Vector3.DistanceSquared(a.Position, b.Position) < 1e-10f && Vector3.DistanceSquared(a.Normal, b.Normal) < 1e-10f;
     }
 
     private static Voxel Water(float amount) => Voxel.Empty with { FluidType=FluidType.Water,FluidLevel=amount };

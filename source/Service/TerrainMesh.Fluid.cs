@@ -10,6 +10,20 @@ internal static partial class TerrainMesher {
     private static readonly int[][] LiquidFaces = [[1,3,7,5],[0,4,6,2],[2,6,7,3],[0,1,5,4],[4,5,7,6],[0,2,3,1]];
 
     internal static TerrainMesh Fluid(SmoothTerrain terrain, VoxelCoord key, Vector3 down) {
+        var center = terrain.FluidCenterInCells;
+        if (center == null && down == Vector3.Zero) return CellFluid(terrain, key, down, onlyIsolated: false);
+        var smooth = SmoothFluid(terrain, key, down, center);
+        var isolated = CellFluid(terrain, key, down, onlyIsolated: true);
+        if (smooth.Indices.Length == 0) return isolated;
+        if (isolated.Indices.Length == 0) return smooth;
+        return new([..smooth.Vertices, ..isolated.Vertices],
+            [..smooth.Indices, ..isolated.Indices.Select(i => i + smooth.Vertices.Length)]);
+    }
+
+    private static Vector3 FluidTint(FluidType type) =>
+        type == FluidType.Water ? new(0.18f, 0.56f, 0.92f) : new(0.62f, 0.69f, 0.72f);
+
+    private static TerrainMesh CellFluid(SmoothTerrain terrain, VoxelCoord key, Vector3 down, bool onlyIsolated) {
         const int maxWorkers = 4, cellsPerWorker = 256;
         var chunk = terrain.ReadChunk(key);
         int count = chunk.GetFluidOccupancy().WetCells;
@@ -42,6 +56,21 @@ internal static partial class TerrainMesher {
             if (edge.TryOffset(direction,out var neighbor)) border[side] = terrain.ReadChunk(TerrainChunk.Key(neighbor)).Cells;
         }
 
+        if (onlyIsolated) {
+            wet = wet.Where(index => {
+                var coordinate = TerrainChunk.CellAt(start,index);
+                var cell = chunk.Cells[index];
+                for (int side = 0; side < SmoothTerrain.Neighbors.Length; side++) {
+                    if (!coordinate.TryOffset(SmoothTerrain.Neighbors[side], out var neighbor)) continue;
+                    var cells = TerrainChunk.Key(neighbor) == key ? chunk.Cells : border[side]!;
+                    var adjacent = cells[TerrainChunk.Index(neighbor)];
+                    if (adjacent.Amount != 0 && adjacent.Fluid == cell.Fluid) return false;
+                }
+                return true;
+            }).ToArray();
+            count = wet.Length;
+            if (count == 0) return TerrainMesh.Empty;
+        }
         var gravityCenter = terrain.FluidCenterInCells;
         int workers = Math.Min(Math.Min(maxWorkers,Environment.ProcessorCount),count / cellsPerWorker);
         if (workers < 2 || (down == Vector3.Zero && gravityCenter == null))
@@ -84,7 +113,7 @@ internal static partial class TerrainMesher {
             Vector3 offset = new(coordinate.X-start.X,coordinate.Y-start.Y,coordinate.Z-start.Z);
             float size = floating ? MathF.Cbrt(cell.Amount/(float)ushort.MaxValue) : 1;
             float level = floating ? 0 : Height(up,cell.Amount);
-            Vector3 tint = cell.Fluid == FluidType.Water ? new(0.18f,0.56f,0.92f) : new(0.62f,0.69f,0.72f);
+            Vector3 tint = FluidTint(cell.Fluid);
 
             for (int side=0;side<LiquidFaces.Length;side++) {
                 Vector3 normal = SmoothTerrain.Neighbors[side].Vector;

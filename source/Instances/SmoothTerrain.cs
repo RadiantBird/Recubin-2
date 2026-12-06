@@ -214,7 +214,9 @@ public sealed partial class SmoothTerrain : Resource {
                     TerrainCell next = ValidateCell(cell, change(cell, old.Value), target.FluidBounds);
                     if (old == next) continue;
                     (after ??= before.Copy()).Cells[index] = next;
-                    solidChanged |= old.Density != next.Density || !old.Color.Equals(next.Color) || old.Material != next.Material;
+                    bool densityChanged = old.Density != next.Density;
+                    solidChanged |= densityChanged || !old.Color.Equals(next.Color) || old.Material != next.Material;
+                    fluidChanged |= densityChanged;
                     if (old.Fluid != next.Fluid || old.Amount != next.Amount || (old.Density > 0) != (next.Density > 0)) {
                         fluidChanged = true;
                         if (next.Amount != 0) target.Activate(cell, priority: true);

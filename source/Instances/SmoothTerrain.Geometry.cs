@@ -26,7 +26,7 @@ public sealed partial class SmoothTerrain {
         return new VoxelBounds(At(min, -paddingInCells), At(max, paddingInCells)).ChunkBounds;
     }
 
-    internal HashSet<VoxelCoord> MeshCandidates(VoxelBounds keys, bool solid, bool fluid) {
+    internal HashSet<VoxelCoord> MeshCandidates(VoxelBounds keys, bool solid, bool fluid, bool liquidHalo = false) {
         var candidates = new HashSet<VoxelCoord>();
         if (solid) {
             var search = new VoxelBounds(keys.Min,new(keys.Max.X+1,keys.Max.Y+1,keys.Max.Z+1));
@@ -37,7 +37,24 @@ public sealed partial class SmoothTerrain {
                 }
             }
         }
-        if (fluid) candidates.UnionWith(Store.Find(keys,2));
+        if (fluid && !liquidHalo) candidates.UnionWith(Store.Find(keys, 2));
+        if (fluid && liquidHalo) {
+            var search = new VoxelBounds(new(keys.Min.X - 1, keys.Min.Y - 1, keys.Min.Z - 1),
+                new(keys.Max.X + 1, keys.Max.Y + 1, keys.Max.Z + 1));
+            foreach (var key in Store.Find(search,2)) {
+                var halo = Store.Read(key).GetFluidOccupancy().Halo;
+                int minX = halo.HasFlag(TerrainChunk.WetFaces.Left) ? -1 : 0;
+                int maxX = halo.HasFlag(TerrainChunk.WetFaces.Right) ? 1 : 0;
+                int minY = halo.HasFlag(TerrainChunk.WetFaces.Bottom) ? -1 : 0;
+                int maxY = halo.HasFlag(TerrainChunk.WetFaces.Top) ? 1 : 0;
+                int minZ = halo.HasFlag(TerrainChunk.WetFaces.Back) ? -1 : 0;
+                int maxZ = halo.HasFlag(TerrainChunk.WetFaces.Front) ? 1 : 0;
+                for (int z = minZ; z <= maxZ; z++) for (int y = minY; y <= maxY; y++) for (int x = minX; x <= maxX; x++) {
+                    var owner = new VoxelCoord(key.X + x, key.Y + y, key.Z + z);
+                    if (keys.Contains(owner)) candidates.Add(owner);
+                }
+            }
+        }
         return candidates;
     }
 
@@ -74,15 +91,12 @@ public sealed partial class SmoothTerrain {
         if (!solid && !fluid) return;
         // The mesher's sample halo can reference up to one neighboring chunk on any axis.
         for (int z=-1;z<=1;z++) for (int y=-1;y<=1;y++) for (int x=-1;x<=1;x++) {
-            // Liquid geometry only samples face neighbors; solid geometry also uses the corner halo.
-            bool fluidAffected = fluid && Math.Abs(x) + Math.Abs(y) + Math.Abs(z) <= 1;
-            if (!solid && !fluidAffected) continue;
             var affected = new VoxelCoord(key.X+x,key.Y+y,key.Z+z);
             if (geometry.TryGetValue(affected,out var entry)) {
                 if (solid) entry.Far = entry.Solid = null;
-                if (fluidAffected) entry.Fluid = null;
+                if (fluid) entry.Fluid = null;
             }
-            GeometryChanged?.Invoke(affected,solid,fluidAffected);
+            GeometryChanged?.Invoke(affected,solid,fluid);
         }
     }
 
