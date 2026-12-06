@@ -20,11 +20,13 @@ internal class User : Service {
     }
     public Camera? Camera { get; set; }
     public Vector3 UpVector { get; set; } = Vector3.UnitY;
+    public Vector3? GravityCenter { get; set; }
     private ulong previousTicks;
     private bool jumpKeyDown;
     private Cube? orbitRoot;
     private Camera? orbitCamera;
     private Vector3 orbitOffset;
+    private Vector3 orbitUp;
 
     public User(Camera? camera) {
         Camera = camera;
@@ -34,6 +36,15 @@ internal class User : Service {
         get {
             return Character != null && Character.Children.TryGetValue("Root", out var root) ? root as Cube : null;
         }
+    }
+
+    internal Vector3 GetUpVector(Cube root) {
+        if (GravityCenter is { } center) {
+            Vector3 radialUp = root.WorldPosition - center;
+            float lengthSquared = radialUp.LengthSquared();
+            if (float.IsFinite(lengthSquared) && lengthSquared >= 1e-10f) return radialUp;
+        }
+        return UpVector;
     }
 
     public void UpdateCharacter(PhysicsEngine physics) {
@@ -94,15 +105,30 @@ internal class User : Service {
         float yaw = look.X;
         float pitch = look.Y;
         if (camera.Mode == CameraMode.Character && Root is { } root) {
-            float upLengthSquared = UpVector.LengthSquared();
+            Vector3 up = GetUpVector(root);
+            float upLengthSquared = up.LengthSquared();
             if (!float.IsFinite(upLengthSquared) || upLengthSquared < 1e-10f) return null;
-            Vector3 up = Vector3.Normalize(UpVector);
+            up = Vector3.Normalize(up);
             if (orbitRoot != root || orbitCamera != camera) {
                 orbitRoot = root;
                 orbitCamera = camera;
                 orbitOffset = camera.WorldPosition - root.WorldPosition;
                 if (orbitOffset.LengthSquared() < 1e-8f) orbitOffset = Vector3.Transform(Vector3.UnitZ, root.WorldCFrame.Rotation) * 10f;
             }
+            else if (GravityCenter.HasValue) {
+                // Carry the orbit along the surface so walking preserves the camera's pitch.
+                float alignment = Vector3.Dot(orbitUp, up);
+                Quaternion transport;
+                if (alignment < -0.999999f) {
+                    Vector3 rightAxis = Vector3.Transform(Vector3.UnitX, camera.WorldCFrame.Rotation);
+                    transport = Quaternion.CreateFromAxisAngle(rightAxis, MathF.PI);
+                }
+                else {
+                    transport = Quaternion.Normalize(new Quaternion(Vector3.Cross(orbitUp, up), 1f + alignment));
+                }
+                orbitOffset = Vector3.Transform(orbitOffset, transport);
+            }
+            orbitUp = up;
             orbitOffset = Vector3.Transform(orbitOffset, Quaternion.CreateFromAxisAngle(up, yaw * camera.RotationSpeed * delta));
             Vector3 right = Vector3.Cross(up, orbitOffset);
             if (right.LengthSquared() <= 1e-8f) {

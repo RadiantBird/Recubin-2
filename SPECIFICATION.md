@@ -60,6 +60,7 @@
 ## User、Humanoid、Camera
 
 - `User.Character` は Model、`User.Camera` は Camera を参照する。`UpVector` の既定値はワールド `(0, 1, 0)`。
+- `User.GravityCenter` は省略可能なワールド座標。設定すると、中心から Root への外向き方向を Humanoid の姿勢、歩行、ジャンプ、Character カメラの上方向に使う。カメラの周回オフセットは上方向の変化に合わせて回転する。未設定または Root が中心にある場合は `UpVector` を使う。剛体への力は個別の `VectorForce` で設定する。
 - `Humanoid` は同じ親 Model の直接の子である `Root` という名前の Cube を対象とする。User は最初に見つけた Humanoid をキャッシュし、Character の子構成が変わると再検索する。
 - Root の上方向を `UpVector` に合わせ、上方向まわりの回転は許可する。補正は `WorldCFrame` を通し、Root の線速度を変更せず、傾き方向の角速度を制限する。固定された Root は操作しない。
 - `Camera.Mode` は `Free`、`Character`、`Programmable`。既定は Free。移動速度と回転速度は Camera が保持する。`LocalRotationOption` は X/Y/Z 別にローカル軸かワールド軸かを選び、既定はすべてローカル。
@@ -93,6 +94,7 @@
 - 位置・重力・サイズ・上方向は `[x, y, z]`、色は `[r, g, b]`、回転はクォータニオン `[x, y, z, w]`、LocalRotationOption は真偽値の `[x, y, z]` で指定する。位置と回転はローカル変換として合成する。Model の中心は既存の規則で更新され、子のワールド変換は保たれる。
 - Model の PrimaryCube と User の Camera・Character は、`/Workspace/Character/Root` のように Application 直下から名前をたどる。名前中の `~` と `/` はそれぞれ `~0` と `~1` で表す。参照は全インスタンスの構築後に解決し、省略または `null` で未設定にできる。旧バージョン、同じ親の下の同名、未対応クラス・プロパティ、無効な参照などは読み込みエラーとする。
 - `VectorForce` は `Target` を同じ参照形式で保存する。`Force`、`Direction`、`TargetPosition` は `[x, y, z]` で指定し、`Direction` と `TargetPosition` は省略または `null` で未設定にできる。Explorer から追加し、Properties で編集できる。
+- User の `GravityCenter` は `[x, y, z]` で指定し、省略または `null` で未設定にできる。
 - 内部サービスの FileManager が読み込みと Windows のファイル選択を担当する。選択をキャンセルした場合は空文字列を返す。保存は同じ `.rcbn` v2 形式でファイルに書き出す。
 
 ```yaml

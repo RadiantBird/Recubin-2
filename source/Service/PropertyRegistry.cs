@@ -112,6 +112,13 @@ internal static class PropertyRegistry {
             Bool(camera.LocalRotationOption.Z)) { Style = YamlDotNet.Core.Events.SequenceStyle.Flow });
 
         RegisterValue<User>(nameof(User.UpVector), (user, value, name) => user.UpVector = ReadVector(value, name), user => Vector(user.UpVector));
+        RegisterValue<User>(nameof(User.GravityCenter), (user, value, name) => {
+            if (IsNull(value)) user.GravityCenter = null;
+            else user.GravityCenter = ReadVector(value, name);
+        }, user => {
+            if (user.GravityCenter is { } center) return Vector(center);
+            return new YamlScalarNode("null");
+        });
         RegisterReference<User, Camera>(nameof(User.Camera), (user, camera, _, _) => user.Camera = camera, user => user.Camera);
         RegisterReference<User, Model>(nameof(User.Character), (user, character, _, _) => user.Character = character, user => user.Character);
     }

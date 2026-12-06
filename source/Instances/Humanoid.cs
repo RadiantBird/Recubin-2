@@ -33,9 +33,10 @@ internal class Humanoid : Instance {
             user.Root is not Cube root ||
             root.Anchored
         ) { return; }
-        float lengthSquared = user.UpVector.LengthSquared();
+        Vector3 up = user.GetUpVector(root);
+        float lengthSquared = up.LengthSquared();
         if (!float.IsFinite(lengthSquared) || lengthSquared < 1e-10f) return;
-        Vector3 targetUp = Vector3.Normalize(user.UpVector);
+        Vector3 targetUp = Vector3.Normalize(up);
         var transform = root.WorldCFrame;
         Vector3 currentUp = Vector3.Transform(Vector3.UnitY, transform.Rotation);
         float dot = Math.Clamp(Vector3.Dot(currentUp, targetUp), -1f, 1f);

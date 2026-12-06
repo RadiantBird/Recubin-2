@@ -307,7 +307,8 @@ internal sealed partial class EditorWindow : Window {
         }
         previewUser = new User(camera) {
             Character = sceneUser?.Character,
-            UpVector = sceneUser?.UpVector ?? Vector3.UnitY
+            UpVector = sceneUser?.UpVector ?? Vector3.UnitY,
+            GravityCenter = sceneUser?.GravityCenter
         };
 
         scene = loaded;
@@ -409,6 +410,7 @@ internal sealed partial class EditorWindow : Window {
         }
         previewUser.Character = user?.Character;
         previewUser.UpVector = user?.UpVector ?? Vector3.UnitY;
+        previewUser.GravityCenter = user?.GravityCenter;
         previewUser.ResetCameraOrbit();
     }
 
