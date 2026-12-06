@@ -2,7 +2,7 @@ using System.Numerics;
 
 namespace Recubin;
 
-internal class Model : Spatial {
+public class Model : Spatial {
     private Cube? primaryCube;
     private static bool updatingCenters;
 

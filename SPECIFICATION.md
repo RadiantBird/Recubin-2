@@ -28,6 +28,7 @@
 - `Spatial.CFrame` と `Position` はローカル、`WorldCFrame` と `WorldPosition` はワールド座標。基準となる親は、`Folder` などを飛ばした最も近い `Spatial` 祖先。ワールド座標への代入は親座標系に変換する。
 - `Spatial.CFrame` はプロパティ。部分的な変更はローカル変数へコピーして再代入するか、位置だけなら `Position` を使う。代入はモデル中心の更新を通知する。
 - `Model` は `Spatial` を継承する。`PrimaryCube` はモデルの子孫の `Cube` のみ指定可能で、指定時はそのワールド位置をモデル中心とする。未指定時は子孫 `BaseCube` の質量加重平均を中心とする。対象がなければ現在位置を維持する。
+- `Model` と `PrimaryCube` は C# Source から利用できる。レイが子の Cube に当たったときは `Parent` をたどって所属する Model を探せる。
 - 子の追加・削除、座標変更、`PrimaryCube` の変更で中心を更新し、中心更新の前後で子のワールド変換を保つ。モデルの回転は `CFrame` に保持する。現在 `Mass` は各 `BaseCube` で 1 に固定されている。
 
 ## 形状と描画
