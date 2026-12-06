@@ -2,21 +2,28 @@ using System.Diagnostics;
 using System.Numerics;
 using BepuPhysics;
 using BepuPhysics.Collidables;
+using BepuUtilities.Memory;
 
 namespace Recubin;
 
 internal partial class PhysicsEngine {
     internal const int WaterRenderThrottleVisits = 2048;
+    private const int InactiveTerrainShapeLimit = 32;
     private readonly List<SmoothTerrain> terrains = new();
     private readonly Dictionary<SmoothTerrain,TerrainPhysics> terrainPhysics = new();
     private readonly HashSet<CollidableReference> terrainCollidables = new();
+    private readonly BufferPool?[] terrainMeshWorkerPools = new BufferPool?[3];
     private bool terrainTreeDirty = true;
     private float fluidTime;
     private int nextFluidTerrain;
     private bool fluidFallbackPending;
 
+    private readonly record struct CachedTerrainShape(VoxelCoord Key, TypedIndex Shape, BufferPool Pool);
+
     private sealed class TerrainPhysics {
-        internal readonly Dictionary<VoxelCoord,(StaticHandle Handle, TypedIndex Shape)> Statics = new();
+        internal readonly Dictionary<VoxelCoord,(StaticHandle Handle, TypedIndex Shape, BufferPool Pool)> Statics = new();
+        internal readonly Dictionary<VoxelCoord,LinkedListNode<CachedTerrainShape>> Inactive = new();
+        internal readonly LinkedList<CachedTerrainShape> InactiveLru = new();
         internal readonly HashSet<VoxelCoord> Invalid = new();
         internal HashSet<VoxelBounds> Interest = new();
         internal bool Dirty = true;
@@ -99,6 +106,7 @@ internal partial class PhysicsEngine {
 
     private void ReportTerrainFailure(SmoothTerrain terrain, TerrainPhysics state, Exception error) {
         foreach (var key in state.Statics.Keys.ToArray()) RemoveTerrainStatic(state,key);
+        ClearInactiveTerrainShapes(state);
         state.Error = error.Message;
         Console.Error.WriteLine($"Terrain '{terrain.Name}' ({terrain.FilePath}): {error.Message}");
     }
@@ -110,12 +118,15 @@ internal partial class PhysicsEngine {
         state.Error = null;
         if (key is { } coordinate) {
             if (state.Statics.ContainsKey(coordinate)) state.Invalid.Add(coordinate);
+            if (state.Inactive.TryGetValue(coordinate,out var inactive)) DiscardTerrainShape(state,inactive);
         } else {
             state.Invalid.UnionWith(state.Statics.Keys);
+            ClearInactiveTerrainShapes(state);
         }
     }
 
     private void SyncTerrain(SmoothTerrain terrain, TerrainPhysics state, float deltaTime) {
+        using var timing = TerrainProfile.Measure("terrain_physics_sync");
         var interest = new HashSet<VoxelBounds>();
         foreach (var (cube, entry) in bodies) {
             if (!entry.Anchored) interest.Add(BodyInterest(cube,entry,terrain,deltaTime));
@@ -134,11 +145,9 @@ internal partial class PhysicsEngine {
         }
 
         foreach (var key in state.Statics.Keys.Where(key => !desired.Contains(key) || state.Invalid.Contains(key)).ToArray()) {
-            RemoveTerrainStatic(state,key);
+            RemoveTerrainStatic(state,key,retainShape: !state.Invalid.Contains(key));
         }
-        foreach (var key in desired) {
-            if (!state.Statics.ContainsKey(key)) AddTerrainStatic(terrain,state,key);
-        }
+        AddTerrainStatics(terrain,state,desired);
         state.Invalid.Clear();
         state.Interest = interest;
         state.Dirty = false;
@@ -153,34 +162,122 @@ internal partial class PhysicsEngine {
         return terrain.ChunkRange(Vector3.Min(from,to)-margin,Vector3.Max(from,to)+margin);
     }
 
-    private void AddTerrainStatic(SmoothTerrain terrain, TerrainPhysics state, VoxelCoord key) {
-        TerrainMesh mesh = terrain.SolidMesh(key);
-        if (mesh.Indices.Length == 0) return;
-        pool.Take<Triangle>(mesh.Indices.Length/3,out var triangles);
-        // Terrain triangles face outward counterclockwise. Bepu's meshes collide from the clockwise side.
-        float scale = terrain.CellSize/StudsPerMeter;
-        for (int i=0;i<triangles.Length;i++) {
-            int index = i*3;
-            triangles[i] = new(mesh.Vertices[mesh.Indices[index]].Position*scale,
-                mesh.Vertices[mesh.Indices[index+2]].Position*scale,mesh.Vertices[mesh.Indices[index+1]].Position*scale);
+    private void AddTerrainStatics(SmoothTerrain terrain, TerrainPhysics state, HashSet<VoxelCoord> desired) {
+        var pending = new List<(VoxelCoord Key, Vector3 Position, TerrainMesh Source)>();
+        // Resolve terrain data and its shared mesh cache on the game thread.
+        foreach (var key in desired) {
+            if (state.Statics.ContainsKey(key)) continue;
+            Vector3 position = terrain.ChunkOrigin(key)/StudsPerMeter;
+            if (state.Inactive.TryGetValue(key,out var inactive)) {
+                RegisterTerrainStatic(state,key,position,inactive.Value.Shape,inactive.Value.Pool);
+                state.Inactive.Remove(key);
+                state.InactiveLru.Remove(inactive);
+                RecordTerrainShape("terrain_collider_reuse",key);
+                continue;
+            }
+            var mesh = terrain.SolidMesh(key);
+            if (mesh.Indices.Length != 0) pending.Add((key,position,mesh));
         }
-        TypedIndex shape = simulation.Shapes.Add(new Mesh(triangles,Vector3.One,pool));
-        StaticHandle handle = simulation.Statics.Add(new StaticDescription(terrain.ChunkOrigin(key)/StudsPerMeter,shape));
-        terrainCollidables.Add(new CollidableReference(handle));
-        state.Statics.Add(key,(handle,shape));
+        if (pending.Count == 0) return;
+
+        float scale = terrain.CellSize/StudsPerMeter;
+        int workers = Math.Min(pending.Count,Math.Min(Environment.ProcessorCount,1 + terrainMeshWorkerPools.Length));
+        var prepared = new (Mesh Mesh, BufferPool Pool)?[pending.Count];
+        try {
+            using (TerrainProfile.Measure("terrain_collider_build")) {
+                if (workers == 1) BuildMeshes(0);
+                else Parallel.For(0,workers,BuildMeshes);
+            }
+            for (int i = 0; i < pending.Count; i++) {
+                var (key,position,_) = pending[i];
+                var (mesh,owner) = prepared[i]!.Value;
+                AddTerrainStatic(state,key,position,mesh,owner);
+                prepared[i] = null;
+                RecordTerrainShape("terrain_collider_new",key);
+            }
+        } finally {
+            foreach (var entry in prepared) {
+                if (entry is { } unused) unused.Mesh.Dispose(unused.Pool);
+            }
+        }
+
+        void BuildMeshes(int worker) {
+            // A lane owns its pool until the parallel loop joins.
+            BufferPool owner = worker == 0 ? pool : terrainMeshWorkerPools[worker-1] ??= new();
+            for (int i = worker; i < pending.Count; i += workers) {
+                prepared[i] = (BuildTerrainMesh(pending[i].Source,scale,owner),owner);
+            }
+        }
     }
 
-    private void RemoveTerrainStatic(TerrainPhysics state, VoxelCoord key) {
+    private static Mesh BuildTerrainMesh(TerrainMesh mesh, float scale, BufferPool owner) {
+        owner.Take<Triangle>(mesh.Indices.Length/3,out var triangles);
+        try {
+            // Terrain triangles face outward counterclockwise. Bepu's meshes collide from the clockwise side.
+            for (int i = 0; i < triangles.Length; i++) {
+                int index = i*3;
+                triangles[i] = new(mesh.Vertices[mesh.Indices[index]].Position*scale,
+                    mesh.Vertices[mesh.Indices[index+2]].Position*scale,mesh.Vertices[mesh.Indices[index+1]].Position*scale);
+            }
+            return new Mesh(triangles,Vector3.One,owner);
+        } catch {
+            owner.Return(ref triangles);
+            throw;
+        }
+    }
+
+    private void AddTerrainStatic(TerrainPhysics state, VoxelCoord key, Vector3 position, Mesh mesh, BufferPool owner) {
+        using var timing = TerrainProfile.Measure("terrain_collider_add");
+        TypedIndex shape = simulation.Shapes.Add(mesh);
+        try {
+            RegisterTerrainStatic(state,key,position,shape,owner);
+        } catch {
+            simulation.Shapes.Remove(shape);
+            throw;
+        }
+    }
+
+    private void RegisterTerrainStatic(TerrainPhysics state, VoxelCoord key, Vector3 position, TypedIndex shape, BufferPool owner) {
+        StaticHandle handle = simulation.Statics.Add(new StaticDescription(position,shape));
+        terrainCollidables.Add(new CollidableReference(handle));
+        state.Statics.Add(key,(handle,shape,owner));
+    }
+
+    private void RemoveTerrainStatic(TerrainPhysics state, VoxelCoord key, bool retainShape = false) {
         if (!state.Statics.Remove(key,out var entry)) return;
+        using var timing = TerrainProfile.Measure("terrain_collider_remove");
         terrainCollidables.Remove(new CollidableReference(entry.Handle));
         simulation.Statics.Remove(entry.Handle);
-        simulation.Shapes.RemoveAndDispose(entry.Shape,pool);
+        if (!retainShape) {
+            simulation.Shapes.RemoveAndDispose(entry.Shape,entry.Pool);
+            return;
+        }
+
+        if (state.Inactive.Count == InactiveTerrainShapeLimit) DiscardTerrainShape(state,state.InactiveLru.Last!);
+        state.Inactive.Add(key,state.InactiveLru.AddFirst(new CachedTerrainShape(key,entry.Shape,entry.Pool)));
+        RecordTerrainShape("terrain_collider_retire",key);
+    }
+
+    private void DiscardTerrainShape(TerrainPhysics state, LinkedListNode<CachedTerrainShape> node) {
+        var (key,shape,owner) = node.Value;
+        state.Inactive.Remove(key);
+        state.InactiveLru.Remove(node);
+        simulation.Shapes.RemoveAndDispose(shape,owner);
+    }
+
+    private void ClearInactiveTerrainShapes(TerrainPhysics state) {
+        while (state.InactiveLru.Last is { } node) DiscardTerrainShape(state,node);
+    }
+
+    private static void RecordTerrainShape(string name, VoxelCoord key) {
+        if (TerrainProfile.Enabled) TerrainProfile.Record($"{name}/{key.X}/{key.Y}/{key.Z}");
     }
 
     private void RemoveTerrain(SmoothTerrain terrain) {
         if (!terrainPhysics.Remove(terrain,out var state)) return;
         terrain.GeometryChanged -= state.Changed;
         foreach (var key in state.Statics.Keys.ToArray()) RemoveTerrainStatic(state,key);
+        ClearInactiveTerrainShapes(state);
     }
 
     private bool CanCollide(CollidableReference reference) =>

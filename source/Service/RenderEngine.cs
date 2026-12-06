@@ -119,6 +119,7 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
     }
 
     private uint windowResetFlags;
+    private uint? lastProfiledGpuFrame;
 
     public void init(bool vsync = true) {
         if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux()) {
@@ -142,6 +143,7 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
         windowResetFlags = vsync ? (uint)ResetFlags.Vsync : 0;
         settings.Reset = windowResetFlags;
         InitializeGraphics(settings, 0x303080ff);
+        if (TerrainProfile.Enabled) Graphics.SetDebug((uint)DebugFlags.Profiler, new(ushort.MaxValue), 0);
     }
 
     private void InitializeGraphics(Init settings, uint clearColor) {
@@ -212,9 +214,30 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
 
     public void draw() {
         if (!drawable) return;
+        using var timing = TerrainProfile.Measure("render_frame");
         DrawScene((ushort)swapChain.Width, (ushort)swapChain.Height, preserveAlpha: false);
         DrawGui((ushort)swapChain.Width, (ushort)swapChain.Height);
-        Graphics.Frame(0);
+        using (TerrainProfile.Measure("bgfx_frame")) Graphics.Frame(0);
+        if (TerrainProfile.Enabled) RecordGpuTimings();
+    }
+
+    private void RecordGpuTimings() {
+        var stats = Graphics.GetStats();
+        if (stats == null || stats->GpuTimerFreq <= 0 || stats->GpuTimeEnd <= stats->GpuTimeBegin ||
+            lastProfiledGpuFrame == stats->GpuFrameNum) return;
+
+        lastProfiledGpuFrame = stats->GpuFrameNum;
+        double milliseconds = 1000.0 / stats->GpuTimerFreq;
+        TerrainProfile.Record("gpu_frame", (stats->GpuTimeEnd - stats->GpuTimeBegin) * milliseconds);
+        double shadows = 0;
+        for (int index = 0; index < stats->NumViews; index++) {
+            var view = stats->ViewStats[index];
+            if (view.GpuFrameNum != stats->GpuFrameNum || view.GpuTimeEnd <= view.GpuTimeBegin) continue;
+            double elapsed = (view.GpuTimeEnd - view.GpuTimeBegin) * milliseconds;
+            if (view.View < MaxShadowFaces) shadows += elapsed;
+            else if (view.View == SceneView) TerrainProfile.Record("gpu_scene", elapsed);
+        }
+        if (shadows > 0) TerrainProfile.Record("gpu_shadows", shadows);
     }
 
     private void DrawScene(ushort width, ushort height, bool preserveAlpha) {
@@ -237,11 +260,14 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
         Graphics.SetViewTransform(SceneView, &view, &projection);
         Graphics.Touch(SceneView);
         DrawPlanets();
-        foreach (var draw in opaqueTerrain) DrawTerrain(draw,preserveAlpha,transparent:false);
+        using (TerrainProfile.Measure("terrain_opaque_submit")) {
+            foreach (var draw in opaqueTerrain) DrawTerrain(draw,preserveAlpha,transparent:false);
+        }
         foreach (var cube in cubes) {
             if (cube.Transparency == 0) DrawCube(cube,preserveAlpha);
         }
 
+        using var transparentTiming = TerrainProfile.Measure("transparent_sort_submit");
         var transparentCubes = cubes.Where(cube => cube.Transparency > 0 && cube.Transparency < 1)
             .Select(cube => (Cube:(Cube?)cube, Terrain:default(TerrainDraw), Distance:Vector3.DistanceSquared(Camera.WorldPosition,cube.WorldPosition)));
         var transparentTerrain = visibleLiquids.Select(draw => (Cube:(Cube?)null,Terrain:draw,Distance:draw.DistanceSquared));

@@ -213,6 +213,17 @@ internal static class TerrainChecks {
                 Require(ReferenceEquals(distant,terrain.SolidMesh(new(3,0,0))),"unaffected mesh remains cached");
                 for (int i=0;i<25;i++) physics.Update(1f/60);
                 Require(floorTarget.WorldPosition.Y < -2,"carving drops a sleeping Cube");
+
+                var probe = new Cube { Name="CacheProbe",Parent=workspace,Position=new(51,4,3),Size=Vector3.One };
+                for (int i=0;i<90;i++) physics.Update(1f/60);
+                Require(probe.WorldPosition.Y is > 0.75f and < 1.3f,"the distant floor supports the cache probe");
+                probe.Position = new(100,4,3);
+                physics.Update(1f/60);
+                terrain.Carve(Box(50,-2,2,52,0,4));
+                probe.Position = new(51,4,3);
+                for (int i=0;i<30;i++) physics.Update(1f/60);
+                Require(probe.WorldPosition.Y < -2,"editing an inactive chunk invalidates its cached collider");
+                probe.Parent = null;
             }
             terrain.FluidGravity = Vector3.Zero;
             string scenePath = Path.ChangeExtension(path,"rcbn");

@@ -157,7 +157,7 @@ internal partial class PhysicsEngine : Service, IDisposable {
         while (accumulatedTime >= StepDuration) {
             ApplyVectorForces();
             UpdateTerrain(StepDuration);
-            simulation.Timestep(StepDuration);
+            using (TerrainProfile.Measure("physics_simulation")) simulation.Timestep(StepDuration);
             accumulatedTime -= StepDuration;
         }
         var poses = new List<(BaseCube Cube, PhysicsBody Entry, CFrame Transform, int Depth)>();
@@ -206,6 +206,7 @@ internal partial class PhysicsEngine : Service, IDisposable {
         body.Awake = true;
         Vector3 impulse = up * (45f / StudsPerMeter * cube.Mass);
         body.ApplyLinearImpulse(impulse);
+        TerrainProfile.Record("jump");
     }
 
     internal void MoveCharacter(Cube cube, Vector3 direction, Vector3 up, float deltaTime) {
@@ -235,6 +236,7 @@ internal partial class PhysicsEngine : Service, IDisposable {
         Instance.TreeChanged -= OnTerrainTreeChanged;
         foreach (var terrain in terrainPhysics.Keys.ToArray()) RemoveTerrain(terrain);
         simulation.Dispose();
+        foreach (var workerPool in terrainMeshWorkerPools) workerPool?.Clear();
         pool.Clear();
     }
 }

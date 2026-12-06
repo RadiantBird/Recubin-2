@@ -10,6 +10,7 @@ internal static partial class TerrainMesher {
     private static readonly int[][] LiquidFaces = [[1,3,7,5],[0,4,6,2],[2,6,7,3],[0,1,5,4],[4,5,7,6],[0,2,3,1]];
 
     internal static TerrainMesh Fluid(SmoothTerrain terrain, VoxelCoord key, Vector3 down) {
+        using var timing = TerrainProfile.Measure("fluid_mesh");
         var center = terrain.FluidCenterInCells;
         if (center == null && down == Vector3.Zero) return CellFluid(terrain, key, down, onlyIsolated: false);
         var smooth = SmoothFluid(terrain, key, down, center);

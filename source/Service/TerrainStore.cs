@@ -4,7 +4,7 @@ using System.IO.Compression;
 namespace Recubin;
 
 internal sealed class TerrainStore : IDisposable {
-    internal const int CacheLimit = 128;
+    internal const int CacheLimit = 1024;
     private const int FormatVersion = 1;
     private const int ApplicationId = 1380144206;
     private const int CellBytes = 22;
@@ -70,6 +70,7 @@ internal sealed class TerrainStore : IDisposable {
     }
 
     internal TerrainStore(string path) {
+        using var timing = TerrainProfile.Measure("terrain_store_open");
         connection = Open(path);
         try {
             if ((long)Scalar("PRAGMA application_id")! != ApplicationId || (long)Scalar("PRAGMA user_version")! != FormatVersion) {
@@ -148,19 +149,22 @@ internal sealed class TerrainStore : IDisposable {
             lru.AddFirst(node);
             return node.Value.Chunk;
         }
-        using var command = Command("""
-            SELECT revision,(
-                SELECT data FROM edits WHERE x=$x AND y=$y AND z=$z
-                UNION ALL SELECT data FROM chunks WHERE x=$x AND y=$y AND z=$z LIMIT 1
-            ) FROM metadata WHERE id=1
-            """);
-        Bind(command, key);
-        using var row = command.ExecuteReader();
-        if (!row.Read() || row.GetInt64(0) != revision) {
-            throw new InvalidOperationException("The terrain file changed. Reopen it or explicitly discard the current edits before continuing.");
+        byte[]? data;
+        using (TerrainProfile.Measure("chunk_sql_lookup")) {
+            using var command = Command("""
+                SELECT revision,(
+                    SELECT data FROM edits WHERE x=$x AND y=$y AND z=$z
+                    UNION ALL SELECT data FROM chunks WHERE x=$x AND y=$y AND z=$z LIMIT 1
+                ) FROM metadata WHERE id=1
+                """);
+            Bind(command, key);
+            using var row = command.ExecuteReader();
+            if (!row.Read() || row.GetInt64(0) != revision) {
+                throw new InvalidOperationException("The terrain file changed. Reopen it or explicitly discard the current edits before continuing.");
+            }
+            data = row.IsDBNull(1) ? null : (byte[])row.GetValue(1);
         }
-        var chunk = row.IsDBNull(1) ? TerrainChunk.Empty : Decode((byte[])row.GetValue(1));
-        row.Close();
+        var chunk = data == null ? TerrainChunk.Empty : Decode(data);
         Remember(key, chunk);
         return chunk;
     }
@@ -213,10 +217,11 @@ internal sealed class TerrainStore : IDisposable {
         Bind(command, key);
         command.Parameters.AddWithValue("$flags", dirty.Flags);
         command.Parameters.AddWithValue("$data", dirty.Populated ? Encode(dirty.Chunk) : DBNull.Value);
-        command.ExecuteNonQuery();
+        using (TerrainProfile.Measure("chunk_temp_sql_write")) command.ExecuteNonQuery();
     }
 
     internal List<VoxelCoord> Find(VoxelBounds bounds, int flags) {
+        using var timing = TerrainProfile.Measure("chunk_index_query");
         CheckRevision();
         using var command = Command("""
             SELECT c.x,c.y,c.z FROM chunk_bounds b JOIN chunks c ON c.id=b.id
@@ -411,6 +416,7 @@ internal sealed class TerrainStore : IDisposable {
     }
 
     private static byte[] Encode(TerrainChunk chunk) {
+        using var timing = TerrainProfile.Measure("chunk_encode");
         using var raw = new MemoryStream(CellBytes * TerrainChunk.CellCount);
         using (var writer = new BinaryWriter(raw, System.Text.Encoding.UTF8, leaveOpen: true)) {
             foreach (var cell in chunk.Cells) {
@@ -431,6 +437,7 @@ internal sealed class TerrainStore : IDisposable {
     }
 
     private static TerrainChunk Decode(byte[] data) {
+        using var timing = TerrainProfile.Measure("chunk_decode");
         using var compressed = new BrotliStream(new MemoryStream(data, writable: false), CompressionMode.Decompress);
         var bytes = new byte[CellBytes * TerrainChunk.CellCount];
         compressed.ReadExactly(bytes);

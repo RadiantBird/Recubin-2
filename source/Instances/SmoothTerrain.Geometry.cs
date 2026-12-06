@@ -27,6 +27,7 @@ public sealed partial class SmoothTerrain {
     }
 
     internal HashSet<VoxelCoord> MeshCandidates(VoxelBounds keys, bool solid, bool fluid, bool liquidHalo = false) {
+        using var timing = TerrainProfile.Measure(solid ? "solid_candidate_query" : "fluid_candidate_query");
         var candidates = new HashSet<VoxelCoord>();
         if (solid) {
             var search = new VoxelBounds(keys.Min,new(keys.Max.X+1,keys.Max.Y+1,keys.Max.Z+1));
@@ -42,15 +43,10 @@ public sealed partial class SmoothTerrain {
             var search = new VoxelBounds(new(keys.Min.X - 1, keys.Min.Y - 1, keys.Min.Z - 1),
                 new(keys.Max.X + 1, keys.Max.Y + 1, keys.Max.Z + 1));
             foreach (var key in Store.Find(search,2)) {
-                var halo = Store.Read(key).GetFluidOccupancy().Halo;
-                int minX = halo.HasFlag(TerrainChunk.WetFaces.Left) ? -1 : 0;
-                int maxX = halo.HasFlag(TerrainChunk.WetFaces.Right) ? 1 : 0;
-                int minY = halo.HasFlag(TerrainChunk.WetFaces.Bottom) ? -1 : 0;
-                int maxY = halo.HasFlag(TerrainChunk.WetFaces.Top) ? 1 : 0;
-                int minZ = halo.HasFlag(TerrainChunk.WetFaces.Back) ? -1 : 0;
-                int maxZ = halo.HasFlag(TerrainChunk.WetFaces.Front) ? 1 : 0;
-                for (int z = minZ; z <= maxZ; z++) for (int y = minY; y <= maxY; y++) for (int x = minX; x <= maxX; x++) {
-                    var owner = new VoxelCoord(key.X + x, key.Y + y, key.Z + z);
+                uint halo = Store.Read(key).GetFluidOccupancy().Halo;
+                for (; halo != 0; halo &= halo - 1) {
+                    int bit = BitOperations.TrailingZeroCount(halo);
+                    var owner = new VoxelCoord(key.X + bit % 3 - 1, key.Y + bit / 3 % 3 - 1, key.Z + bit / 9 - 1);
                     if (keys.Contains(owner)) candidates.Add(owner);
                 }
             }

@@ -59,19 +59,14 @@ internal sealed class TerrainChunk {
     private TerrainChunk(TerrainCell[] cells) => Cells = cells;
     internal TerrainChunk Copy() => new((TerrainCell[])Cells.Clone());
 
-    [Flags]
-    internal enum WetFaces {
-        None = 0, Left = 1, Right = 2, Bottom = 4, Top = 8, Back = 16, Front = 32
-    }
-
-    internal readonly record struct FluidOccupancy(int WetCells, bool Solid, bool HasDryData, WetFaces Halo);
+    internal readonly record struct FluidOccupancy(int WetCells, bool Solid, bool HasDryData, uint Halo);
     private FluidOccupancy? occupancy;
 
     internal FluidOccupancy GetFluidOccupancy() {
         if (occupancy is { } existing) return existing;
         int wet = 0;
         bool solid = false, dryData = false;
-        WetFaces halo = WetFaces.None;
+        uint halo = 0;
         for (int i = 0; i < Cells.Length; i++) {
             var cell = Cells[i];
             if (cell.Amount > 0) {
@@ -95,26 +90,22 @@ internal sealed class TerrainChunk {
         var current = GetFluidOccupancy();
         int delta = (value.Amount > 0 ? 1 : 0) - (Cells[index].Amount > 0 ? 1 : 0);
         Cells[index] = value;
-        // A stale face only adds a mesh candidate. Clear it when the chunk drains.
+        // A stale bit only adds a mesh candidate. Clear it when the chunk drains.
         int wet = current.WetCells + delta;
-        WetFaces halo = wet == 0 ? WetFaces.None : current.Halo;
+        uint halo = wet == 0 ? 0 : current.Halo;
         if (delta > 0) halo |= FluidHalo(index);
         occupancy = current with { WetCells = wet, Halo = halo };
     }
 
-    private static WetFaces FluidHalo(int index) {
+    private static uint FluidHalo(int index) {
         VoxelCoord local = CellAt(default, index);
-        // The solid support and the half-cell field each look across a cell boundary.
-        const int edge = 1;
-        const int opposite = Size - 1 - edge;
-        WetFaces sides = WetFaces.None;
-        if (local.X <= edge) sides |= WetFaces.Left;
-        if (local.X >= opposite) sides |= WetFaces.Right;
-        if (local.Y <= edge) sides |= WetFaces.Bottom;
-        if (local.Y >= opposite) sides |= WetFaces.Top;
-        if (local.Z <= edge) sides |= WetFaces.Back;
-        if (local.Z >= opposite) sides |= WetFaces.Front;
-        return sides;
+        const int last = Size - 1;
+        // Bit 13 is this chunk. SurfaceCells only starts from wet cells at most one cell outside it.
+        uint halo = 1u << 13;
+        halo |= local.X switch { 0 => halo >> 1, last => halo << 1, _ => 0u };
+        halo |= local.Y switch { 0 => halo >> 3, last => halo << 3, _ => 0u };
+        halo |= local.Z switch { 0 => halo >> 9, last => halo << 9, _ => 0u };
+        return halo;
     }
 
     // Arithmetic shift performs floor division, including at negative chunk boundaries.

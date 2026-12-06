@@ -7,8 +7,7 @@ namespace Recubin;
 internal unsafe partial class RenderEngine {
     private const int TerrainUploadBudget = 6;
     private const int TerrainGpuLimit = 384;
-    private const int LiquidUploadsPerFrame = 2;
-    private const int LiquidMeshChecksPerFrame = 8;
+    private const int LiquidUpdatesPerFrame = 2;
     private static readonly TimeSpan LiquidRefreshInterval = TimeSpan.FromMilliseconds(150);
     private readonly List<SmoothTerrain> terrains = new();
     private readonly Dictionary<SmoothTerrain,TerrainView> terrainViews = new();
@@ -42,7 +41,7 @@ internal unsafe partial class RenderEngine {
 
     private sealed class RenderChunk {
         internal GpuTerrainMesh? Solid, Liquid;
-        internal bool SolidReady, FluidReady, FluidDirty, Far;
+        internal bool SolidReady, FluidReady, FluidDirty;
         internal long? SolidDirtySince;
         internal long LastFluidUpload;
         internal Vector3 Down;
@@ -116,6 +115,7 @@ internal unsafe partial class RenderEngine {
     }
 
     private void PrepareTerrain() {
+        using var timing = TerrainProfile.Measure("terrain_prepare");
         TerrainUploadPending = false;
         opaqueTerrain.Clear();
         visibleLiquids.Clear();
@@ -123,7 +123,7 @@ internal unsafe partial class RenderEngine {
         foreach (var terrain in terrainViews.Keys.Where(t => !terrains.Contains(t) || t.FilePath.Length == 0).ToArray()) RemoveTerrainView(terrain);
         Matrix4x4 viewProjection = Camera.View * Camera.Projection;
         Vector3 eye = Camera.WorldPosition;
-        int liquidBudget = LiquidUploadsPerFrame;
+        int liquidBudget = LiquidUpdatesPerFrame;
         long now = TerrainClock.GetTimestamp();
         if (terrains.Count == 0) return;
         int first = terrainRotation % terrains.Count;
@@ -160,6 +160,7 @@ internal unsafe partial class RenderEngine {
         }
         view.Range = range;
 
+        var selection = TerrainProfile.Measure("terrain_sort_cull");
         float scale = terrain.CellSize;
         float width = scale*TerrainChunk.Size;
         var selected = view.SolidKeys.Union(view.FluidKeys)
@@ -177,36 +178,35 @@ internal unsafe partial class RenderEngine {
             Release(view.Buffers[key],true,true);
             view.Buffers.Remove(key);
         }
+        selection.Dispose();
 
-        // Give new chunks and the longest-waiting visible meshes the first slots.
+        int budget = TerrainUploadBudget;
+        // Apply visible liquid updates before solid work can use the shared upload slots.
         var liquidRequests = selected.Where(candidate => candidate.Visible && view.FluidKeys.Contains(candidate.Key))
             .Select(candidate => (candidate.Key, Buffer: view.Buffers.GetValueOrDefault(candidate.Key)))
             .Where(item => item.Buffer is not { FluidReady: true } || (
                 (item.Buffer.FluidDirty || item.Buffer.Down != down) &&
                 TerrainClock.GetElapsedTime(item.Buffer.LastFluidUpload,now) >= LiquidRefreshInterval))
             .OrderBy(item => item.Buffer is { FluidReady: true } buffer ? buffer.LastFluidUpload : long.MinValue)
-            .Take(LiquidMeshChecksPerFrame);
-        var liquidUploads = new Dictionary<VoxelCoord,TerrainMesh>();
+            .Take(liquidBudget);
         foreach (var (key, existing) in liquidRequests) {
-            if (liquidBudget == 0) break;
-            bool slotsFilled = liquidUploads.Count == liquidBudget;
-            if (slotsFilled && terrain.ReadChunk(key).GetFluidOccupancy().WetCells != 0) continue;
+            // Empty halo candidates still use time to resolve, even without a GPU upload.
+            liquidBudget--;
             TerrainMesh mesh = terrain.FluidMesh(key,down);
-            if (mesh.Indices.Length != 0) {
-                if (!slotsFilled) liquidUploads.Add(key,mesh);
-                continue;
-            }
+            if (mesh.Indices.Length != 0) budget--;
+            if (!TryUploadTerrain(mesh,out var replacement)) continue;
 
-            // Halo candidates can be empty. Resolving them doesn't use a GPU upload slot.
             var buffer = existing;
             if (buffer == null) view.Buffers.Add(key,buffer = new());
-            Release(buffer,solid:false,fluid:true);
+            var previous = buffer.Liquid;
+            buffer.Liquid = replacement;
             buffer.FluidReady = true;
             buffer.FluidDirty = false;
             buffer.Down = down;
             buffer.LastFluidUpload = now;
+            previous?.Release();
+            if (replacement.HasValue) LiquidMeshRefreshCount++;
         }
-        int budget = TerrainUploadBudget;
         foreach (var candidate in selected
             .OrderByDescending(candidate => candidate.Visible)
             .ThenBy(candidate => view.Buffers.GetValueOrDefault(candidate.Key)?.SolidDirtySince ?? long.MinValue)) {
@@ -221,21 +221,19 @@ internal unsafe partial class RenderEngine {
                 view.Buffers.Add(key,buffer = new());
             }
             Matrix4x4 transform = Matrix4x4.CreateScale(scale)*Matrix4x4.CreateTranslation(candidate.Position);
-            bool far = candidate.Distance > 40f*40f;
             if (!hasSolid) {
                 if (buffer.SolidReady) Release(buffer,solid:true,fluid:false);
-            } else if (!buffer.SolidReady || buffer.SolidDirtySince.HasValue || buffer.Far != far) {
+            } else if (!buffer.SolidReady || buffer.SolidDirtySince.HasValue) {
                 if (budget == 0) {
                     TerrainUploadPending |= candidate.Visible;
                 } else {
                     budget--;
                     // Solid generation and upload use the latest cells in this draw, without queued mesh snapshots.
-                    if (TryUploadTerrain(terrain.SolidMesh(key,far),out var replacement)) {
+                    if (TryUploadTerrain(terrain.SolidMesh(key),out var replacement)) {
                         var previous = buffer.Solid;
                         buffer.Solid = replacement;
                         buffer.SolidReady = true;
                         buffer.SolidDirtySince = null;
-                        buffer.Far = far;
                         previous?.Release();
                     } else {
                         TerrainUploadPending |= candidate.Visible;
@@ -253,26 +251,7 @@ internal unsafe partial class RenderEngine {
             }
             if (!candidate.Visible) continue;
 
-            bool fluidPending = !buffer.FluidReady || buffer.FluidDirty || buffer.Down != down;
-            if (fluidPending) {
-                if (budget > 0 && liquidUploads.TryGetValue(key,out var mesh)) {
-                    liquidBudget--;
-                    budget--;
-                    if (TryUploadTerrain(mesh,out var replacement)) {
-                        var previous = buffer.Liquid;
-                        buffer.Liquid = replacement;
-                        buffer.FluidReady = true;
-                        buffer.FluidDirty = false;
-                        buffer.Down = down;
-                        buffer.LastFluidUpload = now;
-                        LiquidMeshRefreshCount++;
-                    } else {
-                        TerrainUploadPending = true;
-                    }
-                } else {
-                    TerrainUploadPending = true;
-                }
-            }
+            TerrainUploadPending |= !buffer.FluidReady || buffer.FluidDirty || buffer.Down != down;
             if (buffer.Liquid is { } liquid) visibleLiquids.Add(new(liquid,transform,candidate.Distance));
         }
     }
@@ -293,6 +272,7 @@ internal unsafe partial class RenderEngine {
     private bool TryUploadTerrain(TerrainMesh mesh, out GpuTerrainMesh? replacement) {
         replacement = null;
         if (mesh.Indices.Length == 0) return true;
+        using var timing = TerrainProfile.Measure("terrain_gpu_upload");
         var layout = terrainLayout;
         VertexBufferHandle vertex;
         IndexBufferHandle index;
@@ -328,6 +308,7 @@ internal unsafe partial class RenderEngine {
     }
 
     private void DrawTerrainShadows(ushort viewId, Matrix4x4 viewProjection) {
+        using var timing = TerrainProfile.Measure("terrain_shadow_submit");
         foreach (var draw in shadowTerrain) {
             Vector3 min = draw.Transform.Translation;
             Vector3 max = min + new Vector3(draw.Transform.M11 * TerrainChunk.Size);

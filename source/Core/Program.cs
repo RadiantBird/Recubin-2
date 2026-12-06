@@ -13,21 +13,28 @@ internal static class Program {
 
     internal static int Run(string[] args, CancellationToken cancellationToken) {
         try {
+            using var profile = TerrainProfile.Start();
             var (path, updateHz, skipWater) = ParseArguments(args);
-            var scene = path == null ? new Application() : new FileManager().Load(path);
+            Application scene;
+            using (TerrainProfile.Measure("scene_load")) {
+                scene = path == null ? new Application() : new FileManager().Load(path);
+            }
 
             cancellationToken.ThrowIfCancellationRequested();
             using var heartbeat = new Heartbeat();
             heartbeat.Pulse();
             scene.Scheduler.Begin();
             try {
-                var (workspace, camera, user) = path == null
-                    ? CreateDemo() : StartScene(scene, path, cancellationToken, heartbeat);
+                (Workspace workspace, Camera camera, User user) started;
+                using (TerrainProfile.Measure("scene_start")) {
+                    started = path == null ? CreateDemo() : StartScene(scene, path, cancellationToken, heartbeat);
+                }
+                var (workspace, camera, user) = started;
                 cancellationToken.ThrowIfCancellationRequested();
                 using var physics = new PhysicsEngine(workspace);
                 using var renderer = new RenderEngine(workspace, camera);
                 using var guiInput = new GuiInput(scene);
-                renderer.init(vsync: false);
+                using (TerrainProfile.Measure("renderer_init")) renderer.init(vsync: false);
                 if (SDL.GetMouseFocus() == renderer.Window) {
                     SDL.GetMouseState(out float x, out float y);
                     scene.Input.MousePosition = new Vector2(x, y);
@@ -49,7 +56,12 @@ internal static class Program {
                         if (!renderer.pollEvents(scene.Input, guiInput)) break;
                         scene.Scheduler.Resume();
                         user.UpdateCharacter(physics);
-                        physics.Update(PhysicsEngine.StepDuration);
+                        using (TerrainProfile.Measure("physics_update")) physics.Update(PhysicsEngine.StepDuration);
+                        if (profile != null && user.Root is { } root) {
+                            Vector3 position = root.WorldPosition;
+                            TerrainProfile.Record("character_height_stud", user.GravityCenter is { } center
+                                ? Vector3.Distance(position, center) : position.Y);
+                        }
                         user.receiveContol(renderer.Window, physics);
                         if (user.Camera != null) renderer.Camera = user.Camera;
                     }

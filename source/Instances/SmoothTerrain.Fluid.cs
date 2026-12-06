@@ -122,6 +122,7 @@ public sealed partial class SmoothTerrain {
 
     internal void ProcessFluidSlice(long deadline) {
         if (!HasScheduledFluidWork) return;
+        using var timing = TerrainProfile.Measure("fluid_simulation_slice");
         var target = Store;
         Vector3 down = lastGravity!.Value;
         var center = FluidCenterInCells;

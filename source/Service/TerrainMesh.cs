@@ -19,6 +19,7 @@ internal static partial class TerrainMesher {
         point.X + 1 + (point.Y + 1)*SampleSize + (point.Z + 1)*SampleSize*SampleSize;
 
     internal static TerrainMesh Solid(SmoothTerrain terrain, VoxelCoord key) {
+        using var timing = TerrainProfile.Measure("solid_mesh");
         var start = TerrainChunk.Start(key);
         var samples = new TerrainCell[SampleSize*SampleSize*SampleSize];
         // One extra sample on either side is needed for a centered gradient at shared edges.
@@ -105,6 +106,7 @@ internal static partial class TerrainMesher {
     // Reduce only manifold interior edges. Boundary triangles and their vertices are pinned
     // so that adjacent chunks can use different LODs without transition triangles.
     internal static TerrainMesh Simplify(TerrainMesh mesh, float maxLength) {
+        using var timing = TerrainProfile.Measure("solid_mesh_simplify");
         if (mesh.Indices.Length == 0) return mesh;
         var vertices = (TerrainVertex[])mesh.Vertices.Clone();
         var indices = (int[])mesh.Indices.Clone();
