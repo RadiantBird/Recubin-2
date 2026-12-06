@@ -79,8 +79,12 @@ internal sealed class PropertyInspector : ScrollViewer {
                         new YamlScalarNode(text) { Style = ScalarStyle.DoubleQuoted }), instance);
                 continue;
             }            AddText(name, () => Display(definition.Write(instance)), text => {
-                string input = definition.Write(instance) is YamlSequenceNode && !text.TrimStart().StartsWith('[')
-                    ? $"[{text}]" : text;
+                string input = text.Trim();
+                var current = definition.Write(instance);
+                if (input != "null" && !input.StartsWith('[') &&
+                    (current is YamlSequenceNode || (SceneYaml.IsNull(current) && input.Contains(',')))) {
+                    input = $"[{input}]";
+                }
                 var yaml = new YamlStream();
                 yaml.Load(new StringReader(input));
                 if (yaml.Documents.Count != 1) throw new InvalidDataException("Enter one value.");

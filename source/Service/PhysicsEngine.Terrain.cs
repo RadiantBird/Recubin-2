@@ -26,13 +26,13 @@ internal partial class PhysicsEngine {
 
     private void OnTerrainTreeChanged(Instance? oldParent,Instance? newParent) {
         terrainTreeDirty |= BelongsToWorkspace(oldParent) || BelongsToWorkspace(newParent);
+    }
 
-        bool BelongsToWorkspace(Instance? parent) {
-            for (;parent != null;parent=parent.Parent) {
-                if (parent is Workspace owner) return owner == workspace;
-            }
-            return false;
+    private bool BelongsToWorkspace(Instance? parent) {
+        for (;parent != null;parent=parent.Parent) {
+            if (parent is Workspace owner) return owner == workspace;
         }
+        return false;
     }
 
     private void UpdateTerrain(float deltaTime) {
@@ -144,7 +144,7 @@ internal partial class PhysicsEngine {
         state.Dirty = false;
     }
 
-    private VoxelBounds BodyInterest(Cube cube, PhysicsBody entry, SmoothTerrain terrain, float deltaTime) {
+    private VoxelBounds BodyInterest(BaseCube cube, PhysicsBody entry, SmoothTerrain terrain, float deltaTime) {
         var body = simulation.Bodies[entry.Body];
         Vector3 from = body.Pose.Position * StudsPerMeter;
         Vector3 to = from + body.Velocity.Linear * (StudsPerMeter*deltaTime) + workspace.Gravity*(deltaTime*deltaTime);

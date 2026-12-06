@@ -88,6 +88,15 @@ internal static class PropertyRegistry {
 
         RegisterValue<Cube>(nameof(Cube.Shape), (cube, value, name) => cube.Shape = ReadEnum<Cube.CubeType>(value, name), cube => new YamlScalarNode(cube.Shape.ToString()));
 
+        RegisterReference<VectorForce, BaseCube>(nameof(VectorForce.Target), (force, cube, _, _) => force.Target = cube, force => force.Target);
+        RegisterValue<VectorForce>(nameof(VectorForce.Force), (force, value, name) => force.Force = ReadVector(value, name), force => Vector(force.Force));
+        RegisterValue<VectorForce>(nameof(VectorForce.Direction), (force, value, name) =>
+            force.Direction = IsNull(value) ? null : ReadVector(value, name),
+            force => force.Direction is { } direction ? Vector(direction) : new YamlScalarNode("null"));
+        RegisterValue<VectorForce>(nameof(VectorForce.TargetPosition), (force, value, name) =>
+            force.TargetPosition = IsNull(value) ? null : ReadVector(value, name),
+            force => force.TargetPosition is { } position ? Vector(position) : new YamlScalarNode("null"));
+
         RegisterReference<Model, Cube>(nameof(Model.PrimaryCube), SetPrimaryCube, model => model.PrimaryCube);
 
         RegisterValue<Camera>(nameof(Camera.Mode), (camera, value, name) => camera.Mode = ReadEnum<CameraMode>(value, name), camera => new YamlScalarNode(camera.Mode.ToString()));

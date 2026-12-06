@@ -43,10 +43,11 @@
 
 - 公開座標・サイズ・重力の長さ単位は stud。20 studs = 1 m。BepuPhysics との境界では位置、寸法、重力、移動・ジャンプ速度をメートル基準へ変換し、結果を stud に戻す。
 - `Workspace.Gravity` の既定値は `(0, -196.2, 0)` stud/s²。重力は固定のワールド Y 軸に限定しない。
-- Workspace 以下の Cube を剛体として扱い、物理演算にはワールド座標を使用する。`Anchored` は静的物体としてシミュレーションから動かない。明示的な位置変更は次回の同期で反映する。
+- Workspace 以下の `BaseCube` を剛体として扱い、物理演算にはワールド座標を使用する。`Cube` は指定された形状、その他の `BaseCube` は Block 形状を使う。`Anchored` は静的物体としてシミュレーションから動かない。明示的な位置変更は次回の同期で反映する。
 - 円形断面の Cylinder は Bepu の `Cylinder` を使用する。楕円断面は上下各 12 点の凸包で近似する。それ以外は描画メッシュの頂点を使う凸包。サイズ・形状・固定状態の変更時は剛体を作り直す。
 - 物理は更新ごとに固定刻み 1/60 秒進む。メインループの更新頻度は既定で 60 Hz。`--hz <正の整数>` で実時間あたりの更新目標を指定できる。描画は別の周期で平均 60 Hz を上限とする。`--skip-water` を指定した再生では、実行中の地形の未処理セル訪問が合計 2,048 件以上になると描画を 1 Hz に落とし、水の処理に空き時間を使う。水の初期読み込みと活動セルがすべてなくなるか流動が停止したら、次の描画をすぐに行い通常の周期に戻す。入力・物理・水の更新周期は維持する。衝突には `CanCollide` を使用する。
 - 現状、剛体を作り直すと速度は引き継がれない。複数 Cube を一体化する物理アセンブリや `CanTouch` の通知処理は未実装。
+- `VectorForce` は同じ Workspace に属する `Target`（`BaseCube`）の重心に、固定ステップごとに力を加える。`Force` は kg·stud/s² のワールドベクトルで、既定値はゼロ。`Direction` を設定するとそのワールド方向に `Force` の大きさを適用する。`TargetPosition` を設定すると `Direction` より優先し、各ステップで対象のワールド位置から指定座標への方向を求める。ゼロ方向、目標との位置一致、参照未設定、固定された対象では力を加えない。複数の `VectorForce` の作用は加算される。
 
 ## Workspace のレイキャスト
 
@@ -91,6 +92,7 @@
 - 読み込み対象は Instance、Workspace、Folder、Resource、Source、Spatial、Model、BaseCube、Cube、MeshCube、Illusion、Humanoid、Camera、User、ScreenGui、Frame、TextLabel、TextButton、および「照明と天球」に記載の 5 クラス。既存クラスで読み込める値は Workspace の Gravity、Spatial の Position と Rotation、BaseCube の Size・Color・Transparency・Anchored・CanCollide・CanTouch、Cube の Shape、Camera の Mode・MoveSpeed・RotationSpeed・LocalRotationOption、User の UpVector。省略時はクラスの既定値を使う。
 - 位置・重力・サイズ・上方向は `[x, y, z]`、色は `[r, g, b]`、回転はクォータニオン `[x, y, z, w]`、LocalRotationOption は真偽値の `[x, y, z]` で指定する。位置と回転はローカル変換として合成する。Model の中心は既存の規則で更新され、子のワールド変換は保たれる。
 - Model の PrimaryCube と User の Camera・Character は、`/Workspace/Character/Root` のように Application 直下から名前をたどる。名前中の `~` と `/` はそれぞれ `~0` と `~1` で表す。参照は全インスタンスの構築後に解決し、省略または `null` で未設定にできる。旧バージョン、同じ親の下の同名、未対応クラス・プロパティ、無効な参照などは読み込みエラーとする。
+- `VectorForce` は `Target` を同じ参照形式で保存する。`Force`、`Direction`、`TargetPosition` は `[x, y, z]` で指定し、`Direction` と `TargetPosition` は省略または `null` で未設定にできる。Explorer から追加し、Properties で編集できる。
 - 内部サービスの FileManager が読み込みと Windows のファイル選択を担当する。選択をキャンセルした場合は空文字列を返す。保存は同じ `.rcbn` v2 形式でファイルに書き出す。
 
 ```yaml
@@ -147,6 +149,7 @@ Application:
 
 - `dotnet run --project editor/Recubin.Editor.csproj -- scene.rcbn` でエディターを起動する。パスを省略して Toolbar の Open からシーンを開くこともできる。Reload はファイルから読み直す。Frame は選択した Instance またはシーンを表示範囲に収める。Play は保存済みのシーンを別プロセスで再生する。未保存の変更は Save してから再生する。Stop または再生ウィンドウを閉じると再生が終了し、エンジンの診断はステータスに表示される。Explorer と Viewport は編集用のシーンを表示する。
 - Explorer は読み込んだ Application とその子を表示する。起動直後は空。Viewport は Application 直下に Workspace が一つあるときに、既存レンダラーでシーンを描画する。左右のドック位置、分割幅、タブ表示を変更できる。
+- 空の Viewport の「or make a template scene」から未保存のシーンを作成できる。Application 直下に Workspace、Camera、Camera を参照する User を置く。Workspace には Lighting と平行光、および位置 `(0, -16, 0)`、サイズ `(2048, 32, 2048)`、`Anchored = true` の Baseplate を置く。最初の Save または Save As で保存先を選ぶ。
 - Viewport をクリックしてフォーカスすると、User と共通のカメラ操作を使える。Free は WASD で移動、Q/E で下降・上昇、矢印キーで回転する。Character は参照先の Root を中心に矢印キーで周回し、Character または Root がなければ Free と同じ操作になる。Programmable ではキー操作を受け付けない。操作の対象はプレビュー用カメラで、シーンのカメラやキャラクターは書き換えない。
 - Windows のエディターは Direct3D 11 の DXGI 共有テクスチャを優先する。Linux は Avalonia の X11 バックエンドを使い、互換性のある EGL/OpenGL コンテキストで合成用テクスチャを共有する。どちらも共有を利用できない場合は、オフスクリーン描画を CPU に読み戻して表示する。`--cpu-viewport` で CPU 転送を指定できる。ビューポートは読み込んだ状態をプレビューし、物理シミュレーションは進めない。
 

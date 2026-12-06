@@ -34,6 +34,7 @@ internal sealed partial class EditorWindow : Window {
         Explorer.ItemsSource = roots;
         Viewport.ForceCpu = forceCpu;
         Viewport.StatusChanged += text => ViewportStatus.Text = text;
+        Viewport.TemplateRequested += CreateTemplateScene;
         Viewport.GuiSelected += selected => {
             ExplorerEntry? Find(ExplorerEntry entry) {
                 if (entry.Instance == selected) return entry;
@@ -175,16 +176,19 @@ internal sealed partial class EditorWindow : Window {
         }
     }
 
-    private void SaveClicked(object? sender, RoutedEventArgs e) {
+    private async void SaveClicked(object? sender, RoutedEventArgs e) {
         if (scenePath != null) SaveScene(scenePath);
+        else await PickSavePathAsync();
     }
 
-    private async void SaveAsClicked(object? sender, RoutedEventArgs e) {
+    private async void SaveAsClicked(object? sender, RoutedEventArgs e) => await PickSavePathAsync();
+
+    private async Task PickSavePathAsync() {
         if (scene == null) return;
         try {
             var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions {
                 Title = "Save Recubin Scene",
-                SuggestedFileName = Path.GetFileName(scenePath),
+                SuggestedFileName = Path.GetFileName(scenePath) ?? "Untitled.rcbn",
                 DefaultExtension = "rcbn",
                 ShowOverwritePrompt = true,
                 FileTypeChoices = [new FilePickerFileType("Recubin Scene") { Patterns = ["*.rcbn"] }]
@@ -216,7 +220,10 @@ internal sealed partial class EditorWindow : Window {
 
     private void SetDirty(bool value) {
         dirty = value;
-        DocumentName.Text = $"{Path.GetFileName(scenePath)}{(dirty ? " *" : "")}";
+        DocumentName.Text = $"{Path.GetFileName(scenePath) ?? "Untitled"}{(dirty ? " *" : "")}";
+        SaveButton.IsEnabled = SaveAsButton.IsEnabled = scene != null;
+        ReloadButton.IsEnabled = scenePath != null;
+        if (playback == null) PlayButton.IsEnabled = scenePath != null;
     }
 
     private async Task<bool> ConfirmDiscardAsync() {
@@ -252,44 +259,71 @@ internal sealed partial class EditorWindow : Window {
 
     private void LoadScene(string path) {
         try {
-            var loaded = new FileManager().Load(path);
-            var workspaces = loaded.Children.Values.OfType<Workspace>().ToArray();
-            workspace = workspaces.Length == 1 ? workspaces[0] : null;
-            var sceneUser = loaded.Children.Values.OfType<User>().FirstOrDefault();
-            var sceneCamera = sceneUser?.Camera ?? loaded.Children.Values.OfType<Camera>().FirstOrDefault();
-            var camera = new Camera();
-            if (sceneCamera != null) {
-                camera.CFrame = sceneCamera.WorldCFrame;
-                camera.Mode = sceneCamera.Mode;
-                camera.MoveSpeed = sceneCamera.MoveSpeed;
-                camera.RotationSpeed = sceneCamera.RotationSpeed;
-                camera.LocalRotationOption = sceneCamera.LocalRotationOption;
-            }
-            previewUser = new User(camera) {
-                Character = sceneUser?.Character,
-                UpVector = sceneUser?.UpVector ?? Vector3.UnitY
-            };
-
-            scene = loaded;
-            scenePath = Path.GetFullPath(path);
-            if (playback == null) PlayButton.IsEnabled = true;
-            roots.Clear();
-            roots.Add(new ExplorerEntry(loaded));
-            SetDirty(false);
-            SaveButton.IsEnabled = SaveAsButton.IsEnabled = true;
-            Properties.ShowInstance(scene, null, scenePath);
-            ReloadButton.IsEnabled = true;
-            FrameButton.IsEnabled = workspace != null;
-            Viewport.SetScene(workspace, previewUser);
-            if (workspace != null) {
-                if (sceneCamera == null) FrameInstance(workspace);
-                SetStatus("Scene loaded. Click the viewport to control the camera.");
-            } else {
-                SetStatus("Viewport requires exactly one Workspace under Application.");
-            }
+            ShowScene(new FileManager().Load(path), Path.GetFullPath(path));
         }
         catch (Exception ex) {
             SetStatus(ex.Message);
+        }
+    }
+
+    private void CreateTemplateScene() {
+        if (scene != null) return;
+
+        var template = new Recubin.Application { Name = "Application" };
+        var templateWorkspace = new Workspace { Name = "Workspace", Parent = template };
+        _ = new Cube {
+            Name = "Baseplate",
+            Size = new Vector3(2048, 32, 2048),
+            Position = new Vector3(0, -16, 0),
+            Color = new Color3(0.45f, 0.5f, 0.45f),
+            Anchored = true,
+            Parent = templateWorkspace
+        };
+        var lighting = new Lighting { Parent = templateWorkspace };
+        _ = new DirectionalLight { Name = "Sun", Direction = new Vector3(-0.4f, -0.8f, -0.5f), Parent = lighting };
+        var camera = new Camera { Name = "Camera", Parent = template };
+        var position = new Vector3(24, 18, 32);
+        Matrix4x4.Invert(Matrix4x4.CreateLookAt(position, Vector3.Zero, Vector3.UnitY), out var world);
+        camera.CFrame = new CFrame(position, Quaternion.CreateFromRotationMatrix(world));
+        _ = new User(camera) { Name = "User", Parent = template };
+
+        ShowScene(template, null);
+        roots[0].IsExpanded = true;
+        roots[0].Children.First(entry => entry.Instance == templateWorkspace).IsExpanded = true;
+    }
+
+    private void ShowScene(Recubin.Application loaded, string? path) {
+        var workspaces = loaded.Children.Values.OfType<Workspace>().ToArray();
+        workspace = workspaces.Length == 1 ? workspaces[0] : null;
+        var sceneUser = loaded.Children.Values.OfType<User>().FirstOrDefault();
+        var sceneCamera = sceneUser?.Camera ?? loaded.Children.Values.OfType<Camera>().FirstOrDefault();
+        var camera = new Camera();
+        if (sceneCamera != null) {
+            camera.CFrame = sceneCamera.WorldCFrame;
+            camera.Mode = sceneCamera.Mode;
+            camera.MoveSpeed = sceneCamera.MoveSpeed;
+            camera.RotationSpeed = sceneCamera.RotationSpeed;
+            camera.LocalRotationOption = sceneCamera.LocalRotationOption;
+        }
+        previewUser = new User(camera) {
+            Character = sceneUser?.Character,
+            UpVector = sceneUser?.UpVector ?? Vector3.UnitY
+        };
+
+        scene = loaded;
+        scenePath = path;
+        roots.Clear();
+        roots.Add(new ExplorerEntry(loaded));
+        SetDirty(path == null);
+        Properties.ShowInstance(scene, null, scenePath);
+        FrameButton.IsEnabled = workspace != null;
+        Viewport.SetScene(workspace, previewUser);
+        if (workspace != null) {
+            if (sceneCamera == null) FrameInstance(workspace);
+            SetStatus(path == null ? "Template scene created. Save to choose a file." :
+                "Scene loaded. Click the viewport to control the camera.");
+        } else {
+            SetStatus("Viewport requires exactly one Workspace under Application.");
         }
     }
 

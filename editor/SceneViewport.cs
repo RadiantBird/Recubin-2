@@ -4,6 +4,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Layout;
+using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
@@ -21,6 +22,10 @@ internal sealed class SceneViewport : Grid, IDisposable {
         Text = "Open a .rcbn scene to preview it.",
         HorizontalAlignment = HorizontalAlignment.Center,
         VerticalAlignment = VerticalAlignment.Center
+    };
+    private readonly HyperlinkButton templateLink = new() {
+        Content = "or make a template scene",
+        HorizontalAlignment = HorizontalAlignment.Center
     };
     private readonly DispatcherTimer timer;
     private readonly DispatcherTimer inputTimer;
@@ -45,12 +50,19 @@ internal sealed class SceneViewport : Grid, IDisposable {
     internal event Action<string>? StatusChanged;
     internal event Action? TransformCommitted;
     internal event Action<GuiObject>? GuiSelected;
+    internal event Action? TemplateRequested;
 
     public SceneViewport() {
         Focusable = true;
         Background = Brushes.Transparent;
         Children.Add(image);
-        Children.Add(message);
+        templateLink[!HyperlinkButton.ForegroundProperty] = new DynamicResourceExtension("Cyan");
+        templateLink.Click += (_, _) => TemplateRequested?.Invoke();
+        Children.Add(new StackPanel {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { message, templateLink }
+        });
         Children.Add(gizmo);
         Children.Add(gui);
         timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
@@ -64,6 +76,7 @@ internal sealed class SceneViewport : Grid, IDisposable {
     }
 
     internal void SetScene(Workspace? scene, User user) {
+        templateLink.IsVisible = false;
         SetGizmoTarget(null);
         ClearInput();
         workspace = scene;

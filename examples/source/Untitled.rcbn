@@ -1,0 +1,57 @@
+recubin:
+  type: scene
+  version: 2
+Application:
+  Children:
+  - ClassName: Workspace
+    Name: "Workspace"
+    Properties:
+      Gravity: [0, -196.2, 0]
+    Children:
+    - ClassName: Cube
+      Name: "Baseplate"
+      Properties:
+        Position: [0, -16, 0]
+        Rotation: [0, 0, 0, 1]
+        Size: [2048, 32, 2048]
+        Color: [0.45, 0.5, 0.45]
+        Transparency: 0
+        Anchored: true
+        CanCollide: true
+        CanTouch: true
+        Shape: Block
+    - ClassName: Lighting
+      Name: "Lighting"
+      Properties:
+        AmbientColor: [1, 1, 1]
+        AmbientBrightness: 0.25
+        ShadowsEnabled: true
+        ShadowMapResolution: 512
+        ShadowDistance: 60
+        ShadowBias: 0.0002
+      Children:
+      - ClassName: DirectionalLight
+        Name: "Sun"
+        Properties:
+          Position: [0, 0, 0]
+          Color: [1, 1, 1]
+          Brightness: 1
+          Enabled: true
+          CastShadows: true
+          CFrameRotation: [0, 0, 0, 1]
+          Direction: [-0.39036003, -0.78072006, -0.48795003]
+  - ClassName: Camera
+    Name: "Camera"
+    Properties:
+      Position: [24, 18, 32]
+      Rotation: [-0.19908623, 0.30918613, 0.06636207, 0.9275585]
+      Mode: Free
+      MoveSpeed: 3
+      RotationSpeed: 1.5
+      LocalRotationOption: [true, true, true]
+  - ClassName: User
+    Name: "User"
+    Properties:
+      UpVector: [0, 1, 0]
+      Camera: /Camera
+...

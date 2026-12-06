@@ -14,8 +14,9 @@ internal partial class PhysicsEngine : Service, IDisposable {
     private readonly Workspace workspace;
     private readonly BufferPool pool = new();
     private readonly Simulation simulation;
-    private readonly Dictionary<Cube, PhysicsBody> bodies = new();
-    private readonly Dictionary<CollidableReference, Cube> collidables = new();
+    private readonly Dictionary<BaseCube, PhysicsBody> bodies = new();
+    private readonly Dictionary<CollidableReference, BaseCube> collidables = new();
+    private readonly List<VectorForce> vectorForces = new();
     private float accumulatedTime;
 
     private sealed class PhysicsBody {
@@ -65,24 +66,25 @@ internal partial class PhysicsEngine : Service, IDisposable {
         public void IntegrateVelocity(Vector<int> bodyIndices, Vector3Wide position, QuaternionWide orientation, BodyInertiaWide localInertia, Vector<int> integrationMask, int workerIndex, Vector<float> dt, ref BodyVelocityWide velocity) { velocity.Linear += gravityDt; }
     }
 
-    private void Collect(Instance instance, HashSet<Cube> cubes) {
-        if (instance is Cube cube) cubes.Add(cube);
+    private void Collect(Instance instance, HashSet<BaseCube> cubes) {
+        if (instance is BaseCube cube) cubes.Add(cube);
+        if (instance is VectorForce force && BelongsToWorkspace(force.Parent)) vectorForces.Add(force);
         if (terrainTreeDirty && instance is SmoothTerrain terrain && terrain.IsInWorkspace(workspace)) terrains.Add(terrain);
         foreach (var child in instance.Children.Values) Collect(child, cubes);
     }
 
-    private void Add(Cube cube) {
+    private void Add(BaseCube cube, Cube.CubeType type) {
         Vector3 center;
         BodyInertia inertia;
         TypedIndex shape;
-        if (cube.Shape == Cube.CubeType.Cylinder && cube.Size.X == cube.Size.Z) {
+        if (type == Cube.CubeType.Cylinder && cube.Size.X == cube.Size.Z) {
             center = Vector3.Zero;
             var cylinder = new Cylinder(cube.Size.X / (2 * StudsPerMeter), cube.Size.Y / StudsPerMeter);
             inertia = cylinder.ComputeInertia(cube.Mass);
             shape = simulation.Shapes.Add(cylinder);
         } else {
             Vector3[] points;
-            if (cube.Shape == Cube.CubeType.Cylinder) {
+            if (type == Cube.CubeType.Cylinder) {
                 const int segments = 12;
                 points = new Vector3[segments * 2];
                 for (int i = 0; i < segments; i++) {
@@ -94,7 +96,7 @@ internal partial class PhysicsEngine : Service, IDisposable {
                     points[2 * i + 1] = new Vector3(x, y, z);
                 }
             } else {
-                var mesh = Cube.GetMesh(cube.Shape);
+                var mesh = Cube.GetMesh(type);
                 points = mesh.Vertices.Select(vertex => vertex.Position * cube.Size / StudsPerMeter).ToArray();
             }
             var hull = new ConvexHull(points, pool, out center);
@@ -103,7 +105,7 @@ internal partial class PhysicsEngine : Service, IDisposable {
         }
         Quaternion rotation = cube.WorldCFrame.Rotation;
         var pose = new RigidPose(cube.WorldPosition / StudsPerMeter + Vector3.Transform(center, rotation), rotation);
-        var entry = new PhysicsBody { Shape = shape, Anchored = cube.Anchored, Size = cube.Size, Type = cube.Shape, Center = center, LastPosition = cube.WorldPosition, LastRotation = rotation };
+        var entry = new PhysicsBody { Shape = shape, Anchored = cube.Anchored, Size = cube.Size, Type = type, Center = center, LastPosition = cube.WorldPosition, LastRotation = rotation };
         if (cube.Anchored) {
             entry.Static = simulation.Statics.Add(new StaticDescription(pose, shape));
             collidables.Add(new CollidableReference(entry.Static), cube);
@@ -114,7 +116,7 @@ internal partial class PhysicsEngine : Service, IDisposable {
         bodies.Add(cube, entry);
     }
 
-    private void Remove(Cube cube) {
+    private void Remove(BaseCube cube) {
         var entry = bodies[cube];
         if (entry.Anchored) {
             collidables.Remove(new CollidableReference(entry.Static));
@@ -128,7 +130,8 @@ internal partial class PhysicsEngine : Service, IDisposable {
     }
 
     public void Update(float deltaTime) {
-        var cubes = new HashSet<Cube>();
+        var cubes = new HashSet<BaseCube>();
+        vectorForces.Clear();
         if (terrainTreeDirty) terrains.Clear();
         Collect(workspace, cubes);
         terrainTreeDirty = false;
@@ -136,13 +139,14 @@ internal partial class PhysicsEngine : Service, IDisposable {
             if (!cubes.Contains(cube)) Remove(cube);
         }
         foreach (var cube in cubes) {
+            var type = cube is Cube shaped ? shaped.Shape : Cube.CubeType.Block;
             if (bodies.TryGetValue(cube, out var entry) &&
-                (entry.Size != cube.Size || entry.Type != cube.Shape || entry.Anchored != cube.Anchored ||
+                (entry.Size != cube.Size || entry.Type != type || entry.Anchored != cube.Anchored ||
                  (entry.Anchored && (entry.LastPosition != cube.WorldPosition || entry.LastRotation != cube.WorldCFrame.Rotation)))) {
                 Remove(cube);
             }
             if (!bodies.TryGetValue(cube, out entry)) {
-                Add(cube);
+                Add(cube, type);
             } else if (!entry.Anchored && (entry.LastPosition != cube.WorldPosition || entry.LastRotation != cube.WorldCFrame.Rotation)) {
                 var body = simulation.Bodies[entry.Body];
                 body.Awake = true;
@@ -151,11 +155,12 @@ internal partial class PhysicsEngine : Service, IDisposable {
         }
         accumulatedTime += deltaTime;
         while (accumulatedTime >= StepDuration) {
+            ApplyVectorForces();
             UpdateTerrain(StepDuration);
             simulation.Timestep(StepDuration);
             accumulatedTime -= StepDuration;
         }
-        var poses = new List<(Cube Cube, PhysicsBody Entry, CFrame Transform, int Depth)>();
+        var poses = new List<(BaseCube Cube, PhysicsBody Entry, CFrame Transform, int Depth)>();
         foreach (var (cube, entry) in bodies) {
             CFrame transform;
             if (entry.Anchored) {
@@ -176,6 +181,22 @@ internal partial class PhysicsEngine : Service, IDisposable {
         foreach (var (cube, entry) in bodies) {
             entry.LastPosition = cube.WorldPosition;
             entry.LastRotation = cube.WorldCFrame.Rotation;
+        }
+    }
+
+    private void ApplyVectorForces() {
+        foreach (var force in vectorForces) {
+            if (force.Target is not { } cube || !bodies.TryGetValue(cube, out var entry) ||
+                entry.Anchored || !BelongsToWorkspace(cube.Parent)) continue;
+
+            var body = simulation.Bodies[entry.Body];
+            var pose = body.Pose;
+            Vector3 position = (pose.Position - Vector3.Transform(entry.Center, pose.Orientation)) * StudsPerMeter;
+            Vector3 impulse = force.GetImpulse(position, StepDuration / StudsPerMeter);
+            if (impulse == Vector3.Zero || !float.IsFinite(impulse.X) || !float.IsFinite(impulse.Y) || !float.IsFinite(impulse.Z)) continue;
+
+            body.Awake = true;
+            body.ApplyLinearImpulse(impulse);
         }
     }
 

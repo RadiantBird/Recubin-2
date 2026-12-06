@@ -27,6 +27,10 @@ if (args is ["--raycast"]) {
     RaycastChecks.Run();
     return 0;
 }
+if (args is ["--vector-force"]) {
+    VectorForceChecks.Run();
+    return 0;
+}
 if (args is ["--write-terrain-fixtures", var directory]) {
     TerrainChecks.WriteFixtures(Path.GetFullPath(directory));
     return 0;
