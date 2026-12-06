@@ -15,6 +15,7 @@ internal static class TerrainChecks {
             FrontierRollback(Path.Combine(directory.FullName,"frontier.sterrain"));
             DeferredChunks(Path.Combine(directory.FullName,"deferred.sterrain"));
             MeshAndPhysics(Path.Combine(directory.FullName,"physics.sterrain"),render);
+            if (render) SolidMiningReadback(Path.Combine(directory.FullName,"mining.sterrain"));
             foreach (Vector3? gravity in new Vector3?[]{null,new(1,-1,0),Vector3.Zero}) {
                 Fluid(Path.Combine(directory.FullName,$"water-{Guid.NewGuid():N}.sterrain"),gravity);
             }
@@ -259,6 +260,53 @@ internal static class TerrainChecks {
             }
         } finally {
             terrain.DiscardChanges();
+        }
+    }
+
+    private static void SolidMiningReadback(string path) {
+        var workspace = new Workspace();
+        var terrain = Create(path,null);
+        try {
+            terrain.Fill(Box(-36,-5,-36,35,-1,35),TerrainMaterial.Rock,RockColor);
+            var sun = new DirectionalLight { Direction = new(-1,-2,-1),Parent=workspace };
+            sun.Source.Brightness = 0.65f;
+            var camera = new Camera {
+                CFrame = new(new(0,65,0),Quaternion.CreateFromAxisAngle(Vector3.UnitX,-MathF.PI/2))
+            };
+            using var renderer = new RenderEngine(workspace,camera);
+            renderer.InitializeViewport();
+            byte[] empty = Capture(renderer);
+            terrain.Parent = workspace;
+            byte[] baseline = CaptureComplete(renderer);
+            Require(CountPixels(baseline,(r,g,b) => r>g+24 && r>b+30)>10000,"visible solid mining test floor");
+
+            for (int depth=1;depth<=3;depth++) {
+                for (int z=-24;z<=24;z+=16) for (int x=-24;x<=24;x+=16) {
+                    terrain.Carve(Box(x-1,-depth,z-1,x+1,-depth,z+1));
+                }
+                byte[] frame = Capture(renderer);
+                Require(renderer.TerrainUploadPending,"mining exceeds the current frame's upload budget");
+                Require(HasMatchingCoverage(baseline,frame,empty),"mining preserves terrain pixels while uploads are pending");
+            }
+
+            byte[] updated = CaptureComplete(renderer);
+            Require(HasMatchingCoverage(baseline,updated,empty) && !baseline.SequenceEqual(updated),"visible shafts replace the original surface");
+            terrain.Parent = null;
+            Require(Capture(renderer).SequenceEqual(empty),"removing the terrain releases its buffers");
+            terrain.Parent = workspace;
+            Require(CaptureComplete(renderer).SequenceEqual(updated),"incremental uploads match a fresh render of the latest excavation");
+            terrain.Carve(Box(-36,-5,-36,35,-1,35));
+            Require(CaptureComplete(renderer).SequenceEqual(empty),"fully excavated chunks leave no obsolete geometry");
+        } finally {
+            terrain.DiscardChanges();
+        }
+
+        static bool HasMatchingCoverage(byte[] reference, byte[] frame, byte[] empty) {
+            for (int i=0;i<reference.Length;i+=4) {
+                var background = empty.AsSpan(i,3);
+                if (!reference.AsSpan(i,3).SequenceEqual(background) && frame.AsSpan(i,3).SequenceEqual(background)) return false;
+            }
+            return true;
         }
     }
 

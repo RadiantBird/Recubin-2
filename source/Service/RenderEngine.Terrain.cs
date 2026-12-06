@@ -41,6 +41,7 @@ internal unsafe partial class RenderEngine {
     private sealed class RenderChunk {
         internal GpuTerrainMesh? Solid, Liquid;
         internal bool SolidReady, FluidReady, FluidDirty, Far;
+        internal long? SolidDirtySince;
         internal long LastFluidUpload;
         internal Vector3 Down;
     }
@@ -87,8 +88,8 @@ internal unsafe partial class RenderEngine {
         view.Error = null;
         if (key is { } coordinate) {
             if (view.Buffers.TryGetValue(coordinate,out var buffer)) {
-                if (solid) Release(buffer,solid:true,fluid:false);
-                // The current buffer can be drawn while several liquid edits accumulate.
+                // Keep the meshes drawable until their replacements can be submitted.
+                if (solid) buffer.SolidDirtySince ??= TerrainClock.GetTimestamp();
                 buffer.FluidDirty |= fluid;
             }
         } else {
@@ -102,6 +103,7 @@ internal unsafe partial class RenderEngine {
             buffer.Solid?.Release();
             buffer.Solid = null;
             buffer.SolidReady = false;
+            buffer.SolidDirtySince = null;
         }
         if (fluid) {
             buffer.Liquid?.Release();
@@ -181,27 +183,40 @@ internal unsafe partial class RenderEngine {
             .OrderBy(item => item.Buffer is { FluidReady: true } buffer ? buffer.LastFluidUpload : long.MinValue)
             .Take(liquidBudget).Select(item => item.Key).ToHashSet();
         int budget = TerrainUploadBudget;
-        foreach (var candidate in selected) {
+        foreach (var candidate in selected
+            .OrderByDescending(candidate => candidate.Visible)
+            .ThenBy(candidate => view.Buffers.GetValueOrDefault(candidate.Key)?.SolidDirtySince ?? long.MinValue)) {
             var key = candidate.Key;
+            bool hasSolid = view.SolidKeys.Contains(key);
             if (!view.Buffers.TryGetValue(key,out var buffer)) {
                 if (budget == 0) {
                     TerrainUploadPending |= candidate.Visible;
                     continue;
                 }
-                if (!candidate.Visible && !view.SolidKeys.Contains(key)) continue;
+                if (!candidate.Visible && !hasSolid) continue;
                 view.Buffers.Add(key,buffer = new());
             }
             Matrix4x4 transform = Matrix4x4.CreateScale(scale)*Matrix4x4.CreateTranslation(candidate.Position);
             bool far = candidate.Distance > 40f*40f;
-            bool solidPending = view.SolidKeys.Contains(key) && (!buffer.SolidReady || buffer.Far != far);
-            if (candidate.Visible && budget == 0 && solidPending) TerrainUploadPending = true;
-            if (budget > 0 && solidPending) {
-                var replacement = UploadTerrain(terrain.SolidMesh(key,far));
-                buffer.Solid?.Release();
-                buffer.Solid = replacement;
-                buffer.SolidReady = true;
-                buffer.Far = far;
-                budget--;
+            if (!hasSolid) {
+                if (buffer.SolidReady) Release(buffer,solid:true,fluid:false);
+            } else if (!buffer.SolidReady || buffer.SolidDirtySince.HasValue || buffer.Far != far) {
+                if (budget == 0) {
+                    TerrainUploadPending |= candidate.Visible;
+                } else {
+                    budget--;
+                    // Solid generation and upload use the latest cells in this draw, without queued mesh snapshots.
+                    if (TryUploadTerrain(terrain.SolidMesh(key,far),out var replacement)) {
+                        var previous = buffer.Solid;
+                        buffer.Solid = replacement;
+                        buffer.SolidReady = true;
+                        buffer.SolidDirtySince = null;
+                        buffer.Far = far;
+                        previous?.Release();
+                    } else {
+                        TerrainUploadPending |= candidate.Visible;
+                    }
+                }
             }
             if (buffer.Solid is { } solid) {
                 var draw = new TerrainDraw(solid,transform,candidate.Distance);
@@ -217,16 +232,19 @@ internal unsafe partial class RenderEngine {
             bool fluidPending = !buffer.FluidReady || buffer.FluidDirty || buffer.Down != down;
             if (fluidPending) {
                 if (budget > 0 && liquidUploads.Contains(key)) {
-                    var replacement = UploadTerrain(terrain.FluidMesh(key,down));
-                    buffer.Liquid?.Release();
-                    buffer.Liquid = replacement;
-                    buffer.FluidReady = true;
-                    buffer.FluidDirty = false;
-                    buffer.Down = down;
-                    buffer.LastFluidUpload = now;
-                    LiquidMeshRefreshCount++;
                     liquidBudget--;
                     budget--;
+                    if (TryUploadTerrain(terrain.FluidMesh(key,down),out var replacement)) {
+                        var previous = buffer.Liquid;
+                        buffer.Liquid = replacement;
+                        buffer.FluidReady = true;
+                        buffer.FluidDirty = false;
+                        buffer.Down = down;
+                        buffer.LastFluidUpload = now;
+                        LiquidMeshRefreshCount++;
+                    } else {
+                        TerrainUploadPending = true;
+                    }
                 } else {
                     TerrainUploadPending = true;
                 }
@@ -248,8 +266,9 @@ internal unsafe partial class RenderEngine {
         return false;
     }
 
-    private GpuTerrainMesh? UploadTerrain(TerrainMesh mesh) {
-        if (mesh.Indices.Length == 0) return null;
+    private bool TryUploadTerrain(TerrainMesh mesh, out GpuTerrainMesh? replacement) {
+        replacement = null;
+        if (mesh.Indices.Length == 0) return true;
         var layout = terrainLayout;
         VertexBufferHandle vertex;
         IndexBufferHandle index;
@@ -259,10 +278,13 @@ internal unsafe partial class RenderEngine {
         fixed (int* data = mesh.Indices) {
             index = Graphics.CreateIndexBuffer(Graphics.Copy(data,checked((uint)(mesh.Indices.Length*sizeof(int)))),(ushort)BufferFlags.Index32);
         }
-        if (vertex.Valid && index.Valid) return new(vertex,index);
+        if (vertex.Valid && index.Valid) {
+            replacement = new(vertex,index);
+            return true;
+        }
         if (vertex.Valid) Graphics.DestroyVertexBuffer(vertex);
         if (index.Valid) Graphics.DestroyIndexBuffer(index);
-        throw new InvalidOperationException("Could not allocate terrain mesh buffers.");
+        return false;
     }
 
     private static void BindTerrain(TerrainDraw draw) {
