@@ -19,6 +19,14 @@ if (args is ["--dam-benchmark"]) {
     DamBenchmark.Run();
     return 0;
 }
+if (args is ["--solid-mesh-benchmark"]) {
+    SolidMeshBenchmark.Run();
+    return 0;
+}
+if (args is ["--solid-mesh-benchmark", var fixturePath]) {
+    SolidMeshBenchmark.Run(Path.GetFullPath(fixturePath));
+    return 0;
+}
 if (args is ["--terrain"] or ["--terrain-render"]) {
     TerrainChecks.Run(render: args[0] == "--terrain-render");
     return 0;

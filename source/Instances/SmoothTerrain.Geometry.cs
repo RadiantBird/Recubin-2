@@ -55,9 +55,9 @@ public sealed partial class SmoothTerrain {
         return candidates;
     }
 
-    internal TerrainMesh SolidMesh(VoxelCoord key, bool far = false) {
+    internal TerrainMesh SolidMesh(VoxelCoord key, bool far = false, SolidMeshMetrics? metrics = null) {
         var entry = MeshAt(key);
-        entry.Solid ??= TerrainMesher.Solid(this,key);
+        entry.Solid ??= TerrainMesher.Solid(this,key,metrics);
         return far ? entry.Far ??= TerrainMesher.Simplify(entry.Solid, 2f) : entry.Solid;
     }
 

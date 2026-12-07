@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 
 namespace Recubin;
@@ -5,6 +6,125 @@ namespace Recubin;
 internal readonly record struct TerrainVertex(Vector3 Position, Vector3 Normal, Vector3 Color);
 internal sealed record TerrainMesh(TerrainVertex[] Vertices, int[] Indices) {
     internal static readonly TerrainMesh Empty = new([], []);
+}
+
+internal sealed class SolidMeshMetrics {
+    // Inner-stage timers sample one operation in 256; operation counts remain exact.
+    internal const int SampleStride = 256;
+    private static long timerPairOverheadTicks;
+    private readonly int timingOffset = (int)(Stopwatch.GetTimestamp() & (SampleStride - 1));
+    private int cellSampleCounter, tetrahedronSampleCounter, edgeSampleCounter, gradientSampleCounter, triangleSampleCounter;
+    private int cellSamples, tetrahedronSamples, edgeSamples, gradientSamples, triangleSamples;
+    private long started, allocatedBefore;
+
+    internal SolidMeshMetrics(bool timingsEnabled = true) => TimingsEnabled = timingsEnabled;
+
+    internal bool TimingsEnabled { get; }
+    internal int SamplesCollected, ChunkReadRequests, CellsVisited, MixedCells;
+    internal int TetrahedraVisited, MixedTetrahedra, EdgeLookups, EdgeDictionaryHits, EdgeDictionaryMisses;
+    internal int GradientCalls, VerticesAdded, TriangleCalls, TrianglesEmitted, DegenerateTriangles, VertexCount, IndexCount;
+    internal long SampleCollectionTicks, CellClassificationTicks, TetrahedronClassificationTicks;
+    internal long EdgeVertexTicks, GradientTicks, TriangleTicks, OutputArrayTicks, TotalTicks, AllocatedBytes;
+
+    internal double SampleCollectionMs => Milliseconds(SampleCollectionTicks);
+    internal double CellClassificationMs => Estimate(CellClassificationTicks, cellSamples, CellsVisited);
+    internal double TetrahedronClassificationMs => Estimate(TetrahedronClassificationTicks, tetrahedronSamples, TetrahedraVisited);
+    internal double EdgeVertexMs => Estimate(EdgeVertexTicks, edgeSamples, EdgeLookups);
+    internal double GradientMs => Estimate(GradientTicks, gradientSamples, GradientCalls);
+    internal double TriangleMs => Estimate(TriangleTicks, triangleSamples, TriangleCalls);
+    internal double OutputArrayMs => Milliseconds(OutputArrayTicks);
+    internal double TotalMs => Milliseconds(TotalTicks);
+    internal int CellTimingSamples => cellSamples;
+    internal int TetrahedronTimingSamples => tetrahedronSamples;
+    internal int EdgeTimingSamples => edgeSamples;
+    internal int GradientTimingSamples => gradientSamples;
+    internal int TriangleTimingSamples => triangleSamples;
+    internal static double TimerPairOverheadNanoseconds =>
+        timerPairOverheadTicks * 1_000_000_000d / Stopwatch.Frequency;
+
+    internal static void CalibrateTimerPair() {
+        long minimum = long.MaxValue;
+        for (int i = 0; i < 10_000; i++) {
+            long start = Stopwatch.GetTimestamp();
+            long end = Stopwatch.GetTimestamp();
+            minimum = Math.Min(minimum,end-start);
+        }
+        timerPairOverheadTicks = minimum;
+    }
+
+    internal void Begin() {
+        started = Stopwatch.GetTimestamp();
+        allocatedBefore = GC.GetAllocatedBytesForCurrentThread();
+    }
+
+    internal bool BeginCell() {
+        CellsVisited++;
+        return TimingsEnabled && ShouldSample(ref cellSampleCounter, ref cellSamples,timingOffset);
+    }
+
+    internal void EndSampleCollection(long start) => SampleCollectionTicks = Elapsed(start);
+    internal void EndCell(long start) => CellClassificationTicks += Elapsed(start);
+
+    internal void RecordMixedCell() => MixedCells++;
+
+    internal bool BeginTetrahedron() {
+        TetrahedraVisited++;
+        return TimingsEnabled && ShouldSample(ref tetrahedronSampleCounter, ref tetrahedronSamples,timingOffset);
+    }
+
+    internal void EndTetrahedron(long start) =>
+        TetrahedronClassificationTicks += Elapsed(start);
+
+    internal void RecordMixedTetrahedron() => MixedTetrahedra++;
+
+    internal bool BeginEdge() {
+        EdgeLookups++;
+        return TimingsEnabled && ShouldSample(ref edgeSampleCounter, ref edgeSamples,timingOffset);
+    }
+
+    internal void EndEdge(long start) => EdgeVertexTicks += Elapsed(start);
+    internal void RecordEdgeHit() => EdgeDictionaryHits++;
+    internal void RecordEdgeMiss() => EdgeDictionaryMisses++;
+    internal void RecordChunkRead() => ChunkReadRequests++;
+    internal void RecordSample() => SamplesCollected++;
+    internal bool BeginGradient() {
+        GradientCalls++;
+        return TimingsEnabled && ShouldSample(ref gradientSampleCounter, ref gradientSamples,timingOffset);
+    }
+
+    internal void EndGradient(long start) => GradientTicks += Elapsed(start);
+
+    internal bool BeginTriangle() {
+        TriangleCalls++;
+        return TimingsEnabled && ShouldSample(ref triangleSampleCounter, ref triangleSamples,timingOffset);
+    }
+
+    internal void EndTriangle(long start) => TriangleTicks += Elapsed(start);
+    internal void RecordTriangleEmitted() => TrianglesEmitted++;
+    internal void RecordDegenerateTriangle() => DegenerateTriangles++;
+    internal void EndOutputArray(long start) => OutputArrayTicks = Elapsed(start);
+
+    internal void Complete(TerrainMesh mesh) {
+        TotalTicks = Stopwatch.GetTimestamp() - started;
+        AllocatedBytes = GC.GetAllocatedBytesForCurrentThread() - allocatedBefore;
+        VertexCount = mesh.Vertices.Length;
+        IndexCount = mesh.Indices.Length;
+    }
+
+    private static bool ShouldSample(ref int counter, ref int samples, int offset) {
+        int operation = ++counter;
+        if (operation != 1 && ((operation + offset) & (SampleStride - 1)) != 0) return false;
+        samples++;
+        return true;
+    }
+
+    private static long Elapsed(long start) =>
+        Math.Max(0,Stopwatch.GetTimestamp()-start-timerPairOverheadTicks);
+
+    private static double Estimate(long ticks, int samples, int operations) =>
+        samples == 0 ? 0 : Milliseconds(ticks) * operations / samples;
+
+    private static double Milliseconds(long ticks) => ticks * 1000d / Stopwatch.Frequency;
 }
 
 internal static partial class TerrainMesher {
@@ -18,9 +138,11 @@ internal static partial class TerrainMesher {
     private static int SampleIndex(VoxelCoord point) =>
         point.X + 1 + (point.Y + 1)*SampleSize + (point.Z + 1)*SampleSize*SampleSize;
 
-    internal static TerrainMesh Solid(SmoothTerrain terrain, VoxelCoord key) {
+    internal static TerrainMesh Solid(SmoothTerrain terrain, VoxelCoord key, SolidMeshMetrics? metrics = null) {
         using var timing = TerrainProfile.Measure("solid_mesh");
+        metrics?.Begin();
         var start = TerrainChunk.Start(key);
+        long sampleStarted = metrics?.TimingsEnabled == true ? Stopwatch.GetTimestamp() : 0;
         var samples = new TerrainCell[SampleSize*SampleSize*SampleSize];
         // One extra sample on either side is needed for a centered gradient at shared edges.
         var chunks = new Dictionary<VoxelCoord,TerrainChunk>();
@@ -28,11 +150,16 @@ internal static partial class TerrainMesher {
             TerrainCell sample = TerrainCell.Empty;
             if (start.TryOffset(point, out var cell)) {
                 var owner = TerrainChunk.Key(cell);
-                if (!chunks.TryGetValue(owner, out var chunk)) chunks.Add(owner, chunk = terrain.ReadChunk(owner));
+                if (!chunks.TryGetValue(owner, out var chunk)) {
+                    if (metrics != null) metrics.RecordChunkRead();
+                    chunks.Add(owner, chunk = terrain.ReadChunk(owner));
+                }
                 sample = chunk.Cells[TerrainChunk.Index(cell)];
             }
             samples[SampleIndex(point)] = sample;
+            metrics?.RecordSample();
         }
+        if (metrics?.TimingsEnabled == true) metrics.EndSampleCollection(sampleStarted);
 
         var vertices = new List<TerrainVertex>();
         var indices = new List<int>();
@@ -41,19 +168,27 @@ internal static partial class TerrainMesher {
         Span<int> inside = stackalloc int[4], outside = stackalloc int[4];
         foreach (var cell in TerrainChunk.Keys(new(default,new(15,15,15)))) {
             int mask = 0;
+            bool timedCell = metrics?.BeginCell() ?? false;
+            long cellStarted = timedCell ? Stopwatch.GetTimestamp() : 0;
             for (int i = 0; i < 8; i++) {
                 cell.TryOffset(Corner(i), out corners[i]);
                 if (Sample(corners[i]).Density > 0) mask |= 1 << i;
             }
+            if (timedCell) metrics!.EndCell(cellStarted);
             if (mask is 0 or 255) continue;
+            if (metrics != null) metrics.RecordMixedCell();
 
             foreach (int[] tetra in Tetrahedra) {
+                bool timedTetrahedron = metrics?.BeginTetrahedron() ?? false;
+                long tetrahedronStarted = timedTetrahedron ? Stopwatch.GetTimestamp() : 0;
                 int solidCount = 0, airCount = 0;
                 foreach (int i in tetra) {
                     if ((mask & (1 << i)) != 0) inside[solidCount++] = i;
                     else outside[airCount++] = i;
                 }
+                if (timedTetrahedron) metrics!.EndTetrahedron(tetrahedronStarted);
                 if (solidCount is 0 or 4) continue;
+                if (metrics != null) metrics.RecordMixedTetrahedron();
                 Vector3 towardAir = corners[outside[0]].Vector - corners[inside[0]].Vector;
                 if (solidCount == 1) {
                     Triangle(Edge(inside[0],outside[0]), Edge(inside[0],outside[1]), Edge(inside[0],outside[2]), towardAir);
@@ -67,22 +202,41 @@ internal static partial class TerrainMesher {
                 }
             }
         }
-        return indices.Count == 0 ? TerrainMesh.Empty : new(vertices.ToArray(),indices.ToArray());
+        long outputStarted = metrics?.TimingsEnabled == true ? Stopwatch.GetTimestamp() : 0;
+        TerrainMesh result = indices.Count == 0 ? TerrainMesh.Empty : new(vertices.ToArray(),indices.ToArray());
+        if (metrics != null) {
+            if (metrics.TimingsEnabled) metrics.EndOutputArray(outputStarted);
+            metrics.Complete(result);
+        }
+        return result;
 
         TerrainCell Sample(VoxelCoord point) => samples[SampleIndex(point)];
 
-        Vector3 Gradient(int point) => new(
-            samples[point-1].Density - samples[point+1].Density,
-            samples[point-SampleSize].Density - samples[point+SampleSize].Density,
-            samples[point-SampleSize*SampleSize].Density - samples[point+SampleSize*SampleSize].Density);
+        Vector3 Gradient(int point) {
+            bool timed = metrics?.BeginGradient() ?? false;
+            long gradientStarted = timed ? Stopwatch.GetTimestamp() : 0;
+            Vector3 result = new(
+                samples[point-1].Density - samples[point+1].Density,
+                samples[point-SampleSize].Density - samples[point+SampleSize].Density,
+                samples[point-SampleSize*SampleSize].Density - samples[point+SampleSize*SampleSize].Density);
+            if (timed) metrics!.EndGradient(gradientStarted);
+            return result;
+        }
 
         int Edge(int inner, int outer) {
+            bool timed = metrics?.BeginEdge() ?? false;
+            long edgeStarted = timed ? Stopwatch.GetTimestamp() : 0;
             VoxelCoord a = corners[inner], b = corners[outer];
             int ia = SampleIndex(a), ib = SampleIndex(b);
             var edge = ia < ib ? (ia,ib) : (ib,ia);
             // Edges ending at an exact zero sample share the same mesh vertex.
             if (samples[ib].Density == 0) edge = (ib,ib);
-            if (edges.TryGetValue(edge,out int found)) return found;
+            if (edges.TryGetValue(edge,out int found)) {
+                if (metrics != null) metrics.RecordEdgeHit();
+                if (timed) metrics!.EndEdge(edgeStarted);
+                return found;
+            }
+            if (metrics != null) metrics.RecordEdgeMiss();
             TerrainCell solid = samples[ia];
             float fraction = solid.Density / (solid.Density - samples[ib].Density);
             Vector3 location = Vector3.Lerp(a.Vector,b.Vector,fraction);
@@ -91,15 +245,25 @@ internal static partial class TerrainMesher {
             var color = new Vector3(solid.Color.R,solid.Color.G,solid.Color.B);
             edges.Add(edge,vertices.Count);
             vertices.Add(new(location,Vector3.Normalize(normal),color));
+            if (metrics != null) metrics.VerticesAdded++;
+            if (timed) metrics!.EndEdge(edgeStarted);
             return vertices.Count - 1;
         }
 
         void Triangle(int a, int b, int c, Vector3 towardAir) {
+            bool timed = metrics?.BeginTriangle() ?? false;
+            long triangleStarted = timed ? Stopwatch.GetTimestamp() : 0;
             Vector3 surface = Vector3.Cross(vertices[b].Position-vertices[a].Position,vertices[c].Position-vertices[a].Position);
-            if (surface.LengthSquared() < 1e-14f) return;
+            if (surface.LengthSquared() < 1e-14f) {
+                if (metrics != null) metrics.RecordDegenerateTriangle();
+                if (timed) metrics!.EndTriangle(triangleStarted);
+                return;
+            }
             indices.Add(a);
             if (Vector3.Dot(surface,towardAir) >= 0) { indices.Add(b); indices.Add(c); }
             else { indices.Add(c); indices.Add(b); }
+            if (metrics != null) metrics.RecordTriangleEmitted();
+            if (timed) metrics!.EndTriangle(triangleStarted);
         }
     }
 

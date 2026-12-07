@@ -36,6 +36,15 @@ Space でダム中央の開口部を作ります。水は段差を下り、緑�
 
 ベンチマークは配布アセットの一時コピーで Space を入力し、決壊前・直後・後半の各 60 フレームと水の更新時間を計測します。水はシミュレーション上の物理 2 ステップに一度（30 Hz）、活動セル分の処理枠を追加します。描画計測では描画の合間で枠を消化し、活動セル数と繰り越した処理枠も表示します。フレーム時間にはソフトウェアによる待機を含みます。後半へ進める区間では描画を省き、水の更新だけを最大 1,200 回行います。安定しなかった場合は後半を流動中として集計します。低地への到達と整数単位での水量保存を検証します。
 
+## 固体メッシュ生成ベンチマーク
+
+```powershell
+dotnet run -c Release --project tests\SourceChecks\Recubin.SourceChecks.csproj -- --solid-mesh-benchmark
+dotnet run -c Release --project tests\SourceChecks\Recubin.SourceChecks.csproj -- --solid-mesh-benchmark C:\path\to\terrain.sterrain
+```
+
+配布済みの `SmoothTerrainTest.sterrain`、`PlanetWater.sterrain`、`DamBreak.sterrain` を使い、描画・GPU・物理・コライダーを通さず、`SolidMesh` の実キャッシュミスから `TerrainMesher.Solid` を計測します。各チャンクの操作数と割当量、全体時間、低頻度サンプリングによる段階時間を表示します。温状態では計測なし・カウンターのみ・段階タイマーありを交互に実行し、計測オーバーヘッドを比較します。段階時間はサンプリングによる推定値であり、独立して推定するため全体時間と一致するとは限りません。初回/JIT、JIT後のストアチャンクキャッシュ冷状態、温状態、密度編集後を分けます。冷状態は新しい `TerrainStore` 内のチャンクキャッシュが空という意味で、OSのファイルページキャッシュは消去しません。密度編集用ファイルとプロファイルCSVは一時ディレクトリに作成し、終了時に削除します。
+
 ## 惑星の中心重力
 
 ```powershell
