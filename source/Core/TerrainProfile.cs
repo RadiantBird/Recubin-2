@@ -1,16 +1,17 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Threading;
 
 namespace Recubin;
 
 internal sealed class TerrainProfile : IDisposable {
     private const int SampleLimit = 1_000_000;
-    [ThreadStatic]
-    private static TerrainProfile? current;
+    private static readonly AsyncLocal<TerrainProfile?> current = new();
 
     private readonly StreamWriter output;
     private readonly long started = Stopwatch.GetTimestamp();
     private readonly List<Sample> samples = new();
+    private readonly object samplesLock = new();
     private bool truncated;
 
     private readonly record struct Sample(string Name, long Start, double Value);
@@ -29,28 +30,32 @@ internal sealed class TerrainProfile : IDisposable {
     internal static TerrainProfile? Start() {
         string? path = Environment.GetEnvironmentVariable("RECUBIN_TERRAIN_PROFILE");
         if (string.IsNullOrWhiteSpace(path)) return null;
-        return current = new TerrainProfile(path);
+        return current.Value = new TerrainProfile(path);
     }
 
-    internal static bool Enabled => current != null;
+    internal static bool Enabled => current.Value != null;
 
     internal static Timing Measure(string name) =>
-        current is { } profile ? new(profile, name, Stopwatch.GetTimestamp()) : default;
+        current.Value is { } profile ? new(profile, name, Stopwatch.GetTimestamp()) : default;
 
     internal static void Record(string name, double value = 0) {
-        current?.Add(name, Stopwatch.GetTimestamp(), value);
+        current.Value?.Add(name, Stopwatch.GetTimestamp(), value);
     }
 
     private void Add(string name, long start, double value) {
-        if (samples.Count < SampleLimit) samples.Add(new(name, start, value));
-        else truncated = true;
+        lock (samplesLock) {
+            if (samples.Count < SampleLimit) samples.Add(new(name, start, value));
+            else truncated = true;
+        }
     }
 
     public void Dispose() {
-        current = null;
+        current.Value = null;
         using (output) {
             output.WriteLine("name,start_ms,value");
-            foreach (var sample in samples) {
+            Sample[] snapshot;
+            lock (samplesLock) snapshot = samples.ToArray();
+            foreach (var sample in snapshot) {
                 double offset = Stopwatch.GetElapsedTime(started, sample.Start).TotalMilliseconds;
                 output.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{sample.Name},{offset:F4},{sample.Value:F4}"));
             }

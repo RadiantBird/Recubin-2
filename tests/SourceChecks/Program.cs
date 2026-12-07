@@ -1,6 +1,8 @@
 using System.Numerics;
 using Recubin;
 
+using var terrainProfile = TerrainProfile.Start();
+
 if (args is ["--heartbeat-stall"]) return WatchmanChecks.RunChild(stall: true);
 if (args is ["--heartbeat-healthy"]) return WatchmanChecks.RunChild(stall: false);
 if (args is ["--write-planet-water-fixture", var planetAsset]) {

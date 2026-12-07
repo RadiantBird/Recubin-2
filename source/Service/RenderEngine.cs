@@ -327,6 +327,7 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
 
     public void shutdown() {
         try {
+            StopTerrainMeshWorker();
             if (bgfxInitialized) {
                 ReleaseMotionBlur();
                 ReleaseGui();

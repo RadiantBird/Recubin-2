@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Diagnostics;
 using Recubin;
 using SDL3;
 
@@ -349,11 +350,13 @@ internal static class TerrainChecks {
     }
 
     internal static byte[] CaptureComplete(RenderEngine renderer) {
-        for (int frame = 0; frame < 16; frame++) {
+        long deadline = Stopwatch.GetTimestamp() + 30 * Stopwatch.Frequency;
+        for (int frame = 0; frame < 600 && Stopwatch.GetTimestamp() < deadline; frame++) {
             byte[] pixels = Capture(renderer);
             if (!renderer.TerrainUploadPending) return pixels;
+            Thread.Sleep(1);
         }
-        throw new InvalidOperationException("Visible terrain did not finish uploading.");
+        throw new InvalidOperationException("Visible terrain did not finish uploading within 30 seconds.");
     }
 
     private static byte[] Capture(RenderEngine renderer) {

@@ -9,12 +9,12 @@ internal static partial class TerrainMesher {
     private static readonly int[] CubeEdgeBits = [1,2,4];
     private static readonly int[][] LiquidFaces = [[1,3,7,5],[0,4,6,2],[2,6,7,3],[0,1,5,4],[4,5,7,6],[0,2,3,1]];
 
-    internal static TerrainMesh Fluid(SmoothTerrain terrain, VoxelCoord key, Vector3 down) {
+    internal static TerrainMesh Fluid(TerrainMeshSource source, VoxelCoord key, Vector3 down) {
         using var timing = TerrainProfile.Measure("fluid_mesh");
-        var center = terrain.FluidCenterInCells;
-        if (center == null && down == Vector3.Zero) return CellFluid(terrain, key, down, onlyIsolated: false);
-        var smooth = SmoothFluid(terrain, key, down, center);
-        var isolated = CellFluid(terrain, key, down, onlyIsolated: true);
+        var center = source.FluidCenterInCells;
+        if (center == null && down == Vector3.Zero) return CellFluid(source, key, down, onlyIsolated: false);
+        var smooth = SmoothFluid(source, key, down, center);
+        var isolated = CellFluid(source, key, down, onlyIsolated: true);
         if (smooth.Indices.Length == 0) return isolated;
         if (isolated.Indices.Length == 0) return smooth;
         return new([..smooth.Vertices, ..isolated.Vertices],
@@ -24,9 +24,9 @@ internal static partial class TerrainMesher {
     private static Vector3 FluidTint(FluidType type) =>
         type == FluidType.Water ? new(0.18f, 0.56f, 0.92f) : new(0.62f, 0.69f, 0.72f);
 
-    private static TerrainMesh CellFluid(SmoothTerrain terrain, VoxelCoord key, Vector3 down, bool onlyIsolated) {
+    private static TerrainMesh CellFluid(TerrainMeshSource source, VoxelCoord key, Vector3 down, bool onlyIsolated) {
         const int maxWorkers = 4, cellsPerWorker = 256;
-        var chunk = terrain.ReadChunk(key);
+        var chunk = source.ReadChunk(key);
         int count = chunk.GetFluidOccupancy().WetCells;
         if (count == 0) return TerrainMesh.Empty;
 
@@ -54,7 +54,7 @@ internal static partial class TerrainMesher {
             var direction = SmoothTerrain.Neighbors[side];
             VoxelCoord edge = new(start.X + (direction.X > 0 ? last : 0),
                 start.Y + (direction.Y > 0 ? last : 0), start.Z + (direction.Z > 0 ? last : 0));
-            if (edge.TryOffset(direction,out var neighbor)) border[side] = terrain.ReadChunk(TerrainChunk.Key(neighbor)).Cells;
+            if (edge.TryOffset(direction,out var neighbor)) border[side] = source.ReadChunk(TerrainChunk.Key(neighbor)).Cells;
         }
 
         if (onlyIsolated) {
@@ -72,7 +72,7 @@ internal static partial class TerrainMesher {
             count = wet.Length;
             if (count == 0) return TerrainMesh.Empty;
         }
-        var gravityCenter = terrain.FluidCenterInCells;
+        var gravityCenter = source.FluidCenterInCells;
         int workers = Math.Min(Math.Min(maxWorkers,Environment.ProcessorCount),count / cellsPerWorker);
         if (workers < 2 || (down == Vector3.Zero && gravityCenter == null))
             return BuildFluidMesh(key,down,gravityCenter,chunk.Cells,border,wet);

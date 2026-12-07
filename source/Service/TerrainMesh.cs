@@ -8,6 +8,31 @@ internal sealed record TerrainMesh(TerrainVertex[] Vertices, int[] Indices) {
     internal static readonly TerrainMesh Empty = new([], []);
 }
 
+internal sealed class TerrainMeshSource {
+    private readonly Func<VoxelCoord, TerrainChunk> readChunk;
+    internal FluidGravityPoint? FluidCenterInCells { get; }
+
+    private TerrainMeshSource(Func<VoxelCoord, TerrainChunk> readChunk, FluidGravityPoint? center) {
+        this.readChunk = readChunk;
+        FluidCenterInCells = center;
+    }
+
+    internal TerrainChunk ReadChunk(VoxelCoord key) => readChunk(key);
+
+    internal static TerrainMeshSource Live(SmoothTerrain terrain) =>
+        new(terrain.ReadChunk, terrain.FluidCenterInCells);
+
+    internal static TerrainMeshSource Snapshot(SmoothTerrain terrain, VoxelCoord key) {
+        var chunks = new Dictionary<VoxelCoord, TerrainChunk>();
+        for (int z = -1; z <= 1; z++) for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+            if (!key.TryOffset(new(x,y,z),out var neighbor)) continue;
+            // Terrain edits publish replacement chunks, so captured cell arrays remain immutable.
+            chunks.Add(neighbor,terrain.ReadChunk(neighbor));
+        }
+        return new(key => chunks.GetValueOrDefault(key,TerrainChunk.Empty),terrain.FluidCenterInCells);
+    }
+}
+
 internal sealed class SolidMeshMetrics {
     // Inner-stage timers sample one operation in 256; operation counts remain exact.
     internal const int SampleStride = 256;
@@ -138,7 +163,7 @@ internal static partial class TerrainMesher {
     private static int SampleIndex(VoxelCoord point) =>
         point.X + 1 + (point.Y + 1)*SampleSize + (point.Z + 1)*SampleSize*SampleSize;
 
-    internal static TerrainMesh Solid(SmoothTerrain terrain, VoxelCoord key, SolidMeshMetrics? metrics = null) {
+    internal static TerrainMesh Solid(TerrainMeshSource source, VoxelCoord key, SolidMeshMetrics? metrics = null) {
         using var timing = TerrainProfile.Measure("solid_mesh");
         metrics?.Begin();
         var start = TerrainChunk.Start(key);
@@ -152,7 +177,7 @@ internal static partial class TerrainMesher {
                 var owner = TerrainChunk.Key(cell);
                 if (!chunks.TryGetValue(owner, out var chunk)) {
                     if (metrics != null) metrics.RecordChunkRead();
-                    chunks.Add(owner, chunk = terrain.ReadChunk(owner));
+                    chunks.Add(owner, chunk = source.ReadChunk(owner));
                 }
                 sample = chunk.Cells[TerrainChunk.Index(cell)];
             }

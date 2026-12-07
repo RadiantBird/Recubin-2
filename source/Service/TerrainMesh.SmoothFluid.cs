@@ -4,8 +4,8 @@ using System.Numerics;
 namespace Recubin;
 
 internal static partial class TerrainMesher {
-    private static TerrainMesh SmoothFluid(SmoothTerrain terrain, VoxelCoord key, Vector3 down, FluidGravityPoint? center) {
-        using var samples = new FluidSamples(terrain, key, down, center);
+    private static TerrainMesh SmoothFluid(TerrainMeshSource source, VoxelCoord key, Vector3 down, FluidGravityPoint? center) {
+        using var samples = new FluidSamples(source, key, down, center);
         var regions = samples.SurfaceCells();
         if (regions.Count == 0) return TerrainMesh.Empty;
 
@@ -164,7 +164,7 @@ internal static partial class TerrainMesher {
         }
     }
 
-    private sealed class FluidSamples(SmoothTerrain terrain, VoxelCoord key, Vector3 down, FluidGravityPoint? center) : IDisposable {
+    private sealed class FluidSamples(TerrainMeshSource source, VoxelCoord key, Vector3 down, FluidGravityPoint? center) : IDisposable {
         // Gradients add one half-cell to the generated grid on either side.
         private const int GridSize = 2 * TerrainChunk.Size + 3;
         private const int SampleSize = TerrainChunk.Size + 4;
@@ -326,7 +326,7 @@ internal static partial class TerrainMesher {
         private TerrainCell Read(VoxelCoord point) {
             if (!start.TryOffset(point, out var cell)) return TerrainCell.Empty;
             int slot = ((point.X >> 4) + 1) + 3 * (((point.Y >> 4) + 1) + 3 * ((point.Z >> 4) + 1));
-            var chunk = chunks[slot] ??= terrain.ReadChunk(TerrainChunk.Key(cell));
+            var chunk = chunks[slot] ??= source.ReadChunk(TerrainChunk.Key(cell));
             return chunk.Cells[TerrainChunk.Index(cell)];
         }
     }

@@ -55,16 +55,33 @@ public sealed partial class SmoothTerrain {
         return candidates;
     }
 
+    internal bool HasSolidMeshCandidate(VoxelCoord key) {
+        for (int z = 0; z <= 1; z++) for (int y = 0; y <= 1; y++) for (int x = 0; x <= 1; x++) {
+            if (key.TryOffset(new(x,y,z),out var source) && Store.Read(source).GetFluidOccupancy().Solid) return true;
+        }
+        return false;
+    }
+
+    internal bool HasFluidMeshCandidate(VoxelCoord key, bool liquidHalo) {
+        if (!liquidHalo) return Store.Read(key).GetFluidOccupancy().WetCells != 0;
+        for (int z = -1; z <= 1; z++) for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+            if (!key.TryOffset(new(x,y,z),out var source)) continue;
+            int bit = -x + 1 + (-y + 1)*3 + (-z + 1)*9;
+            if ((Store.Read(source).GetFluidOccupancy().Halo & (1u << bit)) != 0) return true;
+        }
+        return false;
+    }
+
     internal TerrainMesh SolidMesh(VoxelCoord key, bool far = false, SolidMeshMetrics? metrics = null) {
         var entry = MeshAt(key);
-        entry.Solid ??= TerrainMesher.Solid(this,key,metrics);
+        entry.Solid ??= TerrainMesher.Solid(TerrainMeshSource.Live(this),key,metrics);
         return far ? entry.Far ??= TerrainMesher.Simplify(entry.Solid, 2f) : entry.Solid;
     }
 
     internal TerrainMesh FluidMesh(VoxelCoord key, Vector3 down) {
         var entry = MeshAt(key);
         if (entry.Fluid == null || entry.Down != down) {
-            entry.Fluid = TerrainMesher.Fluid(this,key,down);
+            entry.Fluid = TerrainMesher.Fluid(TerrainMeshSource.Live(this),key,down);
             entry.Down = down;
         }
         return entry.Fluid;

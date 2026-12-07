@@ -41,7 +41,7 @@ internal static class Program {
                 }
 
                 double updateInterval = 1.0 / updateHz;
-                const double drawInterval = 1.0 / 30;
+                const double drawInterval = 1.0 / 60;
                 const double slowDrawInterval = 1;
                 var clock = Stopwatch.StartNew();
                 double nextUpdate = 0, nextDraw = 0, lastDraw = double.NegativeInfinity;

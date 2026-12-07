@@ -61,28 +61,33 @@ internal sealed class TerrainChunk {
 
     internal readonly record struct FluidOccupancy(int WetCells, bool Solid, bool HasDryData, uint Halo);
     private FluidOccupancy? occupancy;
+    private readonly object occupancyLock = new();
 
     internal FluidOccupancy GetFluidOccupancy() {
-        if (occupancy is { } existing) return existing;
-        int wet = 0;
-        bool solid = false, dryData = false;
-        uint halo = 0;
-        for (int i = 0; i < Cells.Length; i++) {
-            var cell = Cells[i];
-            if (cell.Amount > 0) {
-                wet++;
-                halo |= FluidHalo(i);
+        lock (occupancyLock) {
+            if (occupancy is { } existing) return existing;
+            int wet = 0;
+            bool solid = false, dryData = false;
+            uint halo = 0;
+            for (int i = 0; i < Cells.Length; i++) {
+                var cell = Cells[i];
+                if (cell.Amount > 0) {
+                    wet++;
+                    halo |= FluidHalo(i);
+                }
+                solid |= cell.Density > 0;
+                dryData |= cell.Density != -1 || cell.Material != TerrainMaterial.None ||
+                    cell.Color.R != 0 || cell.Color.G != 0 || cell.Color.B != 0;
             }
-            solid |= cell.Density > 0;
-            dryData |= cell.Density != -1 || cell.Material != TerrainMaterial.None ||
-                cell.Color.R != 0 || cell.Color.G != 0 || cell.Color.B != 0;
+            var value = new FluidOccupancy(wet, solid, dryData, halo);
+            occupancy = value;
+            return value;
         }
-        var value = new FluidOccupancy(wet, solid, dryData, halo);
-        occupancy = value;
-        return value;
     }
 
-    internal void InvalidateFluidOccupancy() => occupancy = null;
+    internal void InvalidateFluidOccupancy() {
+        lock (occupancyLock) occupancy = null;
+    }
 
     internal TerrainChunk CopyForFluid() => new((TerrainCell[])Cells.Clone()) { occupancy = GetFluidOccupancy() };
 
