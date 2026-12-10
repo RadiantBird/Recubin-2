@@ -30,6 +30,7 @@ internal sealed class SceneViewport : Grid, IDisposable {
     private readonly DispatcherTimer timer;
     private readonly DispatcherTimer inputTimer;
     private readonly HashSet<PhysicalKey> heldKeys = new();
+    private readonly HashSet<PhysicalKey> rollKeys = new();
     private long inputTick;
     private User? cameraUser;
     private GpuViewport? gpu;
@@ -252,11 +253,17 @@ internal sealed class SceneViewport : Grid, IDisposable {
             e.Handled = true;
             return;
         }
+        bool control = (e.KeyModifiers & KeyModifiers.Control) != 0;
+        bool otherModifier = (e.KeyModifiers & (KeyModifiers.Alt | KeyModifiers.Meta)) != 0;
+        bool horizontalArrow = e.PhysicalKey is PhysicalKey.ArrowLeft or PhysicalKey.ArrowRight;
         if (!active || !IsFocused || workspace == null || camera is null or { Mode: CameraMode.Programmable } ||
-            (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Alt | KeyModifiers.Meta)) != 0 ||
-            !IsCameraKey(e.PhysicalKey)) return;
+            otherModifier || (control && !horizontalArrow) || !IsCameraKey(e.PhysicalKey)) return;
 
         e.Handled = true;
+        if (horizontalArrow) {
+            if (control) rollKeys.Add(e.PhysicalKey);
+            else rollKeys.Remove(e.PhysicalKey);
+        }
         if (heldKeys.Add(e.PhysicalKey) && heldKeys.Count == 1) {
             inputTick = Stopwatch.GetTimestamp();
             inputTimer.Start();
@@ -266,6 +273,7 @@ internal sealed class SceneViewport : Grid, IDisposable {
     protected override void OnKeyUp(KeyEventArgs e) {
         base.OnKeyUp(e);
         if (heldKeys.Remove(e.PhysicalKey)) {
+            rollKeys.Remove(e.PhysicalKey);
             e.Handled = true;
             if (heldKeys.Count == 0) inputTimer.Stop();
         }
@@ -279,6 +287,7 @@ internal sealed class SceneViewport : Grid, IDisposable {
 
     internal void ClearInput() {
         heldKeys.Clear();
+        rollKeys.Clear();
         inputTimer.Stop();
     }
 
@@ -299,9 +308,14 @@ internal sealed class SceneViewport : Grid, IDisposable {
         float delta = (float)Math.Min(0.1, Stopwatch.GetElapsedTime(inputTick, now).TotalSeconds);
         inputTick = now;
         var before = camera.CFrame;
+        float horizontalLook = Axis(PhysicalKey.ArrowLeft, PhysicalKey.ArrowRight) -
+            ((rollKeys.Contains(PhysicalKey.ArrowLeft) ? 1 : 0) - (rollKeys.Contains(PhysicalKey.ArrowRight) ? 1 : 0));
         cameraUser.UpdateCamera(new Vector3(
             Axis(PhysicalKey.D, PhysicalKey.A), Axis(PhysicalKey.E, PhysicalKey.Q), Axis(PhysicalKey.S, PhysicalKey.W)),
-            new Vector2(Axis(PhysicalKey.ArrowLeft, PhysicalKey.ArrowRight), Axis(PhysicalKey.ArrowUp, PhysicalKey.ArrowDown)), delta);
+            new Vector2(horizontalLook, Axis(PhysicalKey.ArrowUp, PhysicalKey.ArrowDown)), delta);
+        float roll = (rollKeys.Contains(PhysicalKey.ArrowLeft) ? 1 : 0) -
+            (rollKeys.Contains(PhysicalKey.ArrowRight) ? 1 : 0);
+        if (roll != 0) camera.Rotate(new Vector3(0, 0, roll * camera.RotationSpeed * delta));
         if (camera.CFrame.Position != before.Position || camera.CFrame.Rotation != before.Rotation) RequestFrame();
     }
 

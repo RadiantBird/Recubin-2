@@ -155,7 +155,7 @@ Application:
 - `dotnet run --project editor/Recubin.Editor.csproj -- scene.rcbn` でエディターを起動する。パスを省略して Toolbar の Open からシーンを開くこともできる。Reload はファイルから読み直す。Frame は選択した Instance またはシーンを表示範囲に収める。Play は保存済みのシーンを別プロセスで再生する。未保存の変更は Save してから再生する。Stop または再生ウィンドウを閉じると再生が終了し、エンジンの診断はステータスに表示される。Explorer と Viewport は編集用のシーンを表示する。
 - Explorer は読み込んだ Application とその子を表示する。起動直後は空。Viewport は Application 直下に Workspace が一つあるときに、既存レンダラーでシーンを描画する。左右のドック位置、分割幅、タブ表示を変更できる。
 - 空の Viewport の「or make a template scene」から未保存のシーンを作成できる。Application 直下に Workspace、Camera、Camera を参照する User を置く。Workspace には Lighting と平行光、および位置 `(0, -16, 0)`、サイズ `(2048, 32, 2048)`、`Anchored = true` の Baseplate を置く。最初の Save または Save As で保存先を選ぶ。
-- Viewport をクリックしてフォーカスすると、User と共通のカメラ操作を使える。Free は WASD で移動、Q/E で下降・上昇、矢印キーで回転する。Character は参照先の Root を中心に矢印キーで周回し、Character または Root がなければ Free と同じ操作になる。Programmable ではキー操作を受け付けない。操作の対象はプレビュー用カメラで、シーンのカメラやキャラクターは書き換えない。
+- Viewport をクリックしてフォーカスすると、プレビュー用カメラは常に Free モードで操作できる。WASD で移動、Q/E で下降・上昇、矢印キーで回転し、Ctrl+←/→ でカメラの Z 軸まわりに回転する。シーンのカメラモードに関わらず、操作の対象はプレビュー用カメラで、シーンのカメラやキャラクターは書き換えない。
 - Windows のエディターは Direct3D 11 の DXGI 共有テクスチャを優先する。Linux は Avalonia の X11 バックエンドを使い、互換性のある EGL/OpenGL コンテキストで合成用テクスチャを共有する。どちらも共有を利用できない場合は、オフスクリーン描画を CPU に読み戻して表示する。`--cpu-viewport` で CPU 転送を指定できる。ビューポートは読み込んだ状態をプレビューし、物理シミュレーションは進めない。
 
 - Explorer の + から選択中の Instance の子を追加する。候補は生成可能な非 Service 型から取得し、型名の大文字・小文字を区別しない部分一致で検索できる。追加後は親を展開して新しい子を選択する。同名の子がある場合は連番を付ける。Application 直下の Workspace は一つに制限する。

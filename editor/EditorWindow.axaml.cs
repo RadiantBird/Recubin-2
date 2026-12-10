@@ -300,7 +300,7 @@ internal sealed partial class EditorWindow : Window {
         var camera = new Camera();
         if (sceneCamera != null) {
             camera.CFrame = sceneCamera.WorldCFrame;
-            camera.Mode = sceneCamera.Mode;
+            camera.Mode = CameraMode.Free;
             camera.MoveSpeed = sceneCamera.MoveSpeed;
             camera.RotationSpeed = sceneCamera.RotationSpeed;
             camera.LocalRotationOption = sceneCamera.LocalRotationOption;
@@ -403,7 +403,7 @@ internal sealed partial class EditorWindow : Window {
         var authored = user?.Camera ?? scene.Children.Values.OfType<Camera>().FirstOrDefault();
         if (authored != null) {
             view.CFrame = authored.WorldCFrame;
-            view.Mode = authored.Mode;
+            view.Mode = CameraMode.Free;
             view.MoveSpeed = authored.MoveSpeed;
             view.RotationSpeed = authored.RotationSpeed;
             view.LocalRotationOption = authored.LocalRotationOption;
