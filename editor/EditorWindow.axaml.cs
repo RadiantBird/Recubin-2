@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Numerics;
 using System.Text;
 using Avalonia.Controls;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Markup.Xaml;
 using Avalonia.Platform.Storage;
@@ -84,7 +85,7 @@ internal sealed partial class EditorWindow : Window {
         };
         ApplyLayout(updateColumns: true);
         Opened += (_, _) => {
-            if (initialPath != null) LoadScene(initialPath);
+            if (initialPath != null) _ = LoadSceneAsync(initialPath);
         };
     }
 
@@ -98,7 +99,7 @@ internal sealed partial class EditorWindow : Window {
             });
             if (files.Count == 0) return;
             if (files[0].TryGetLocalPath() is { } path) {
-                if (await ConfirmDiscardAsync()) LoadScene(path);
+                if (await ConfirmDiscardAsync()) await LoadSceneAsync(path);
             }
             else SetStatus("Select a .rcbn file on the local filesystem.");
         }
@@ -111,7 +112,7 @@ internal sealed partial class EditorWindow : Window {
     }
 
     private async void ReloadClicked(object? sender, RoutedEventArgs e) {
-        if (scenePath != null && await ConfirmDiscardAsync()) LoadScene(scenePath);
+        if (scenePath != null && await ConfirmDiscardAsync()) await LoadSceneAsync(scenePath);
     }
 
     private async void PlayClicked(object? sender, RoutedEventArgs e) {
@@ -136,20 +137,19 @@ internal sealed partial class EditorWindow : Window {
             PlayButton.Content = "Stop";
             SetStatus($"Playing {Path.GetFileName(scenePath)}.");
 
-            const int diagnosticLimit = 16_000;
             var diagnostics = new StringBuilder();
             string? watchmanDiagnostic = null;
             while (await child.StandardError.ReadLineAsync() is { } line) {
                 if (line.StartsWith("Watchman:", StringComparison.Ordinal)) watchmanDiagnostic = line;
-                int remaining = diagnosticLimit - diagnostics.Length;
-                if (remaining <= 0) continue;
-                diagnostics.AppendLine(line[..Math.Min(line.Length, remaining)]);
-                if (IsVisible) SetStatus($"Engine output: {diagnostics}");
+                diagnostics.AppendLine(line);
             }
             await child.WaitForExitAsync();
             if (IsVisible) {
                 string result = child.ExitCode == 0 ? "Playback ended." : $"Engine exited with code {child.ExitCode}.";
-                if (watchmanDiagnostic != null) {
+                if (child.ExitCode != 0 && diagnostics.Length != 0) {
+                    SetStatus(result);
+                    await ShowErrorReportAsync("Playback errors", "Engine playback failed. Full diagnostics:", diagnostics.ToString());
+                } else if (watchmanDiagnostic != null) {
                     SetStatus($"{result} {watchmanDiagnostic}");
                     ToolTip.SetTip(Status, $"{result}{Environment.NewLine}{diagnostics}");
                 } else {
@@ -257,13 +257,64 @@ internal sealed partial class EditorWindow : Window {
         }
     }
 
-    private void LoadScene(string path) {
+    private async Task LoadSceneAsync(string path) {
         try {
             ShowScene(new FileManager().Load(path), Path.GetFullPath(path));
         }
         catch (Exception ex) {
-            SetStatus(ex.Message);
+            SetStatus($"Could not load scene. {ex.Message}");
+            await ShowErrorReportAsync("Scene load errors", "The scene contains errors and was not loaded.", ex.Message);
         }
+    }
+
+    private async Task ShowErrorReportAsync(string title, string description, string errors) {
+        var copy = new Button { Content = "Copy all errors" };
+        var close = new Button { Content = "Close", IsDefault = true, IsCancel = true };
+        var dialog = new Window {
+            Title = title,
+            Width = 820,
+            Height = 560,
+            MinWidth = 520,
+            MinHeight = 320,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Content = new Grid {
+                Margin = new Avalonia.Thickness(16),
+                RowDefinitions = new RowDefinitions("Auto,*,Auto"),
+                RowSpacing = 12,
+                Children = {
+                    new TextBlock { Text = $"{description} Copy the full report below." },
+                    new TextBox {
+                        [Grid.RowProperty] = 1,
+                        Text = errors,
+                        IsReadOnly = true,
+                        AcceptsReturn = true,
+                        TextWrapping = Avalonia.Media.TextWrapping.NoWrap,
+                        [ScrollViewer.VerticalScrollBarVisibilityProperty] = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+                        [ScrollViewer.HorizontalScrollBarVisibilityProperty] = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto
+                    },
+                    new StackPanel {
+                        [Grid.RowProperty] = 2,
+                        Orientation = Avalonia.Layout.Orientation.Horizontal,
+                        HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right,
+                        Spacing = 8,
+                        Children = { copy, close }
+                    }
+                }
+            }
+        };
+        copy.Click += async (_, _) => {
+            try {
+                var clipboard = TopLevel.GetTopLevel(dialog)?.Clipboard;
+                if (clipboard == null) throw new InvalidOperationException("Clipboard is unavailable.");
+                await clipboard.SetTextAsync(errors);
+                copy.Content = "Copied";
+            }
+            catch (Exception ex) {
+                SetStatus($"Could not copy errors: {ex.Message}");
+            }
+        };
+        close.Click += (_, _) => dialog.Close();
+        await dialog.ShowDialog(this);
     }
 
     private void CreateTemplateScene() {

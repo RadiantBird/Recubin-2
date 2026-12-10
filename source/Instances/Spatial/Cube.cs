@@ -11,7 +11,29 @@ public class Cube : BaseCube {
         Wedge,
         CornerWedge
     }
-    public CubeType Shape = CubeType.Block;
+    private CubeType shape;
+    public CubeType Shape {
+        get => shape;
+        set {
+            if (shape == value) return;
+            if (!Enum.IsDefined(value)) throw new ArgumentOutOfRangeException(nameof(value));
+            shape = value;
+            Model.UpdateAncestorCenters(Parent, null);
+        }
+    }
+
+    internal override float Volume {
+        get {
+            float boxVolume = base.Volume;
+            return Shape switch {
+                CubeType.Ball => boxVolume * (MathF.PI / 6f),
+                CubeType.Cylinder => boxVolume * (MathF.PI / 4f),
+                CubeType.Wedge => boxVolume * 0.5f,
+                CubeType.CornerWedge => boxVolume / 3f,
+                _ => boxVolume
+            };
+        }
+    }
 
     internal readonly record struct Vertex(Vector3 Position, Vector3 Normal, Vector2 UV);
     internal readonly record struct MeshData(Vertex[] Vertices, int[] Indices);

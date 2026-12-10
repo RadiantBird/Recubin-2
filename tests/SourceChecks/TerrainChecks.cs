@@ -511,10 +511,31 @@ internal static class TerrainChecks {
     }
 
     private static void WaterRenderThrottle(string path) {
-        Require(Recubin.Program.ParseArguments([]) == (null, 60, false), "water render skipping is opt-in");
-        Require(Recubin.Program.ParseArguments(["--skip-water", "dam.rcbn", "--hz", "240"]) == ("dam.rcbn", 240, true),
-            "water render skipping composes with the scene and update rate");
+        var block = new Cube();
+        Require(MathF.Abs(block.Mass - 0.13125f) < 1e-6f, "plastic block mass uses density and box volume");
+        block.Shape = Cube.CubeType.Ball;
+        block.Size = new Vector3(2);
+        Require(MathF.Abs(block.Mass - 0.13125f * (4 * MathF.PI / 3)) < 1e-5f,
+            "ball mass uses ellipsoid volume");
+        block.Material = Material.PlasticBrick;
+        Require(MathF.Abs(block.Mass - 0.060125f * (4 * MathF.PI / 3)) < 1e-5f,
+            "material changes recalculate mass");
+
+        Require(Recubin.Program.ParseArguments([]) == (null, 1, false), "time scale defaults to normal speed");
+        Require(Recubin.Program.ParseArguments(["--skip-water", "dam.rcbn", "--time-scale", "4"]) == ("dam.rcbn", 4, true),
+            "water render skipping composes with the scene and time scale");
+        Throws<ArgumentException>(() => Recubin.Program.ParseArguments(["--time-scale", "0"]));
+        Throws<ArgumentException>(() => Recubin.Program.ParseArguments(["--time-scale", "NaN"]));
+        Throws<ArgumentException>(() => Recubin.Program.ParseArguments(["--hz", "240"]));
         Throws<ArgumentException>(() => Recubin.Program.ParseArguments(["--skip-water", "--skip-water"]));
+
+        var accumulator = new FixedStepAccumulator();
+        Require(accumulator.Accumulate(PhysicsEngine.StepDuration / 2, 1) == 0 &&
+            accumulator.Accumulate(PhysicsEngine.StepDuration / 2, 1) == 1,
+            "fixed-step accumulator preserves fractional time");
+        Require(accumulator.Accumulate(1, 1) == FixedStepAccumulator.MaximumStepsPerFrame &&
+            accumulator.Remainder < PhysicsEngine.StepDuration,
+            "fixed-step accumulator caps catch-up and drops excess whole steps");
 
         var world = new Workspace { Gravity = -Vector3.UnitY };
         var bounds = Box(0,0,0,15,15,15);

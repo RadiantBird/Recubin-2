@@ -21,7 +21,6 @@ internal class User : Service {
     public Camera? Camera { get; set; }
     public Vector3 UpVector { get; set; } = Vector3.UnitY;
     public Vector3? GravityCenter { get; set; }
-    private ulong previousTicks;
     private bool jumpKeyDown;
     private Cube? orbitRoot;
     private Camera? orbitCamera;
@@ -56,10 +55,7 @@ internal class User : Service {
         if (Root != null) humanoid?.Update(this, physics);
     }
 
-    public void receiveContol(IntPtr window, PhysicsEngine physics) {
-        ulong ticks = SDL.GetTicks();
-        float delta = previousTicks == 0 ? 0 : MathF.Min((ticks - previousTicks) / 1000f, 0.1f);
-        previousTicks = ticks;
+    public void receiveContol(IntPtr window, PhysicsEngine physics, float delta) {
         bool focused = SDL.GetKeyboardFocus() == window;
         ReadOnlySpan<bool> keys = SDL.GetKeyboardState(out _);
         bool jumpDown = focused && keys[(int)SDL.Scancode.Space];

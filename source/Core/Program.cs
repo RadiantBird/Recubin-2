@@ -14,7 +14,7 @@ internal static class Program {
     internal static int Run(string[] args, CancellationToken cancellationToken) {
         try {
             using var profile = TerrainProfile.Start();
-            var (path, updateHz, skipWater) = ParseArguments(args);
+            var (path, timeScale, skipWater) = ParseArguments(args);
             Application scene;
             using (TerrainProfile.Measure("scene_load")) {
                 scene = path == null ? new Application() : new FileManager().Load(path);
@@ -23,6 +23,7 @@ internal static class Program {
             cancellationToken.ThrowIfCancellationRequested();
             using var heartbeat = new Heartbeat();
             heartbeat.Pulse();
+            scene.Scheduler.UseSimulationTime();
             scene.Scheduler.Begin();
             try {
                 (Workspace workspace, Camera camera, User user) started;
@@ -40,20 +41,26 @@ internal static class Program {
                     scene.Input.MousePosition = new Vector2(x, y);
                 }
 
-                double updateInterval = 1.0 / updateHz;
+                double updateInterval = PhysicsEngine.StepDuration / timeScale;
                 const double drawInterval = 1.0 / 60;
                 const double slowDrawInterval = 1;
                 var clock = Stopwatch.StartNew();
                 double nextUpdate = 0, nextDraw = 0, lastDraw = double.NegativeInfinity;
+                double lastUpdate = 0;
+                var updateAccumulator = new FixedStepAccumulator();
                 bool skippingWater = false;
                 while (!cancellationToken.IsCancellationRequested) {
                     heartbeat.Pulse();
                     double now = clock.Elapsed.TotalSeconds;
+                    if (!renderer.pollEvents(scene.Input, guiInput)) break;
+                    int steps = updateAccumulator.Accumulate(now - lastUpdate, timeScale);
+                    lastUpdate = now;
                     if (now >= nextUpdate) {
-                        // Bound catch-up when the machine cannot sustain the requested rate.
-                        nextUpdate = Math.Max(nextUpdate + updateInterval, now - 0.1);
+                        nextUpdate = now + updateInterval;
+                    }
+                    for (int step = 0; step < steps; step++) {
                         scene.Scheduler.BeginFrame();
-                        if (!renderer.pollEvents(scene.Input, guiInput)) break;
+                        scene.Scheduler.AdvanceSimulationTime(PhysicsEngine.StepDuration);
                         scene.Scheduler.Resume();
                         user.UpdateCharacter(physics);
                         using (TerrainProfile.Measure("physics_update")) physics.Update(PhysicsEngine.StepDuration);
@@ -64,7 +71,7 @@ internal static class Program {
                             TerrainProfile.Record("character_height_stud", user.GravityCenter is { } center
                                 ? Vector3.Distance(position, center) : position.Y);
                         }
-                        user.receiveContol(renderer.Window, physics);
+                        user.receiveContol(renderer.Window, physics, PhysicsEngine.StepDuration);
                         if (user.Camera != null) renderer.Camera = user.Camera;
                     }
 
@@ -87,7 +94,7 @@ internal static class Program {
                     double updateSlack = nextUpdate - now;
                     double drawSlack = nextDraw - now;
                     // One update can wait behind a water slice when the simulation is on schedule.
-                    double fluidSlack = Math.Min(drawSlack, updateSlack > 0 ? updateSlack + updateInterval : updateSlack);
+                    double fluidSlack = Math.Min(drawSlack, updateSlack);
                     if (physics.ProcessPendingFluid(fluidSlack)) continue;
                     double delay = Math.Min(updateSlack, drawSlack);
                     if (delay >= 0.002 && physics.TryStartTerrainPrefetch()) continue;
@@ -108,19 +115,19 @@ internal static class Program {
         }
     }
 
-    internal static (string? Path, int UpdateHz, bool SkipWater) ParseArguments(string[] args) {
-        const string usage = "Usage: Recubin-2 [scene.rcbn] [--hz <positive integer>] [--skip-water]";
+    internal static (string? Path, double TimeScale, bool SkipWater) ParseArguments(string[] args) {
+        const string usage = "Usage: Recubin-2 [scene.rcbn] [--time-scale <positive number>] [--skip-water]";
         string? path = null;
-        int? updateHz = null;
+        double? timeScale = null;
         bool skipWater = false;
         for (int i = 0; i < args.Length; i++) {
-            if (args[i] == "--hz") {
-                if (updateHz != null || ++i >= args.Length ||
-                    !int.TryParse(args[i], System.Globalization.NumberStyles.None,
-                        System.Globalization.CultureInfo.InvariantCulture, out int value) || value <= 0) {
+            if (args[i] == "--time-scale") {
+                if (timeScale != null || ++i >= args.Length ||
+                    !double.TryParse(args[i], System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out double value) || !double.IsFinite(value) || value <= 0) {
                     throw new ArgumentException(usage);
                 }
-                updateHz = value;
+                timeScale = value;
             } else if (args[i] == "--skip-water" && !skipWater) {
                 skipWater = true;
             } else if (path == null && !args[i].StartsWith("--", StringComparison.Ordinal)) {
@@ -129,7 +136,7 @@ internal static class Program {
                 throw new ArgumentException(usage);
             }
         }
-        return (path, updateHz ?? 60, skipWater);
+        return (path, timeScale ?? 1, skipWater);
     }
 
     private static void StopSources(SourceScheduler scheduler, Heartbeat heartbeat) {

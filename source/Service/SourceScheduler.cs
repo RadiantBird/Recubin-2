@@ -7,10 +7,25 @@ internal sealed class SourceScheduler(TimeProvider timeProvider) {
     private volatile bool running;
     private int gameThread;
     private long frame;
+    private bool simulationTimeEnabled;
+    private double simulationTime;
 
     internal bool IsRunning => running;
     internal bool HasExecutions => executions.Count != 0;
-    internal long Timestamp => timeProvider.GetTimestamp();
+    internal long Timestamp => simulationTimeEnabled
+        ? (long)(simulationTime * TimeSpan.TicksPerSecond)
+        : timeProvider.GetTimestamp();
+
+    internal void UseSimulationTime() {
+        simulationTime = 0;
+        simulationTimeEnabled = true;
+    }
+
+    internal void AdvanceSimulationTime(double seconds) {
+        if (!simulationTimeEnabled) return;
+        if (!double.IsFinite(seconds) || seconds < 0) throw new ArgumentOutOfRangeException(nameof(seconds));
+        simulationTime += seconds;
+    }
 
     internal void Begin() {
         gameThread = Environment.CurrentManagedThreadId;
@@ -54,7 +69,9 @@ internal sealed class SourceScheduler(TimeProvider timeProvider) {
 
     internal Task Sleep(float seconds) => Current().Sleep(frame, Timestamp, seconds);
 
-    internal double ElapsedSeconds(long start, long end) => timeProvider.GetElapsedTime(start, end).TotalSeconds;
+    internal double ElapsedSeconds(long start, long end) => simulationTimeEnabled
+        ? (end - start) / (double)TimeSpan.TicksPerSecond
+        : timeProvider.GetElapsedTime(start, end).TotalSeconds;
 
     private void CheckGameThread() {
         if (Environment.CurrentManagedThreadId != gameThread) {

@@ -1,9 +1,9 @@
 namespace Recubin;
 
-enum Material {
+public enum Material {
     Plastic,
+    PlasticBrick,
     Wood,
     Rock,
-    Metal,
-    Water
+    Metal
 }

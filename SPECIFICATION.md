@@ -1,6 +1,6 @@
 # Recubin 2 仕様書
 
-更新日: 2026-12-06
+更新日: 2026-12-10
 
 この文書は、現時点のソースコードと実装時に合意した動作を整理した開発用の基準です。バグ修正時は、既存の挙動を変更する前にこの文書と照合します。「現状の制限」は今後の設計判断の対象であり、永続的な仕様を意味しません。
 
@@ -29,7 +29,7 @@
 - `Spatial.CFrame` はプロパティ。部分的な変更はローカル変数へコピーして再代入するか、位置だけなら `Position` を使う。代入はモデル中心の更新を通知する。
 - `Model` は `Spatial` を継承する。`PrimaryCube` はモデルの子孫の `Cube` のみ指定可能で、指定時はそのワールド位置をモデル中心とする。未指定時は子孫 `BaseCube` の質量加重平均を中心とする。対象がなければ現在位置を維持する。
 - `Model` と `PrimaryCube` は C# Source から利用できる。レイが子の Cube に当たったときは `Parent` をたどって所属する Model を探せる。
-- 子の追加・削除、座標変更、`PrimaryCube` の変更で中心を更新し、中心更新の前後で子のワールド変換を保つ。モデルの回転は `CFrame` に保持する。現在 `Mass` は各 `BaseCube` で 1 に固定されている。
+- 子の追加・削除、座標・サイズ・形状・材質変更、`PrimaryCube` の変更で中心を更新し、中心更新の前後で子のワールド変換を保つ。モデルの回転は `CFrame` に保持する。
 
 ## 形状と描画
 
@@ -43,10 +43,11 @@
 ## 物理と単位
 
 - 公開座標・サイズ・重力の長さ単位は stud。20 studs = 1 m。BepuPhysics との境界では位置、寸法、重力、移動・ジャンプ速度をメートル基準へ変換し、結果を stud に戻す。
+- `BaseCube.Material` は Plastic、PlasticBrick、Wood、Rock、Metal の物理材質を選び、密度から質量を算出する。球・円柱・楔形は形状体積を使う。Terrain の Rock、Soil、Concrete も材質別の衝突面に分け、BaseCube と Terrain の接触にそれぞれの摩擦を適用する。TerrainMaterial.None は Rock の物理値を使う。接触摩擦は 2 材質の平均、最大回復速度は大きい側（初期値 2 m/s）、ばね設定は全材質共通（初期値 30 Hz、減衰 1）を使う。密度は Plastic 0.13125、PlasticBrick 0.060125、Wood 0.0625、Rock 0.3375、Metal 0.98125、Terrain Soil 0.20、Concrete 0.30 kg/stud³。摩擦係数はそれぞれ Plastic 0.45、PlasticBrick 0.45、Wood 0.55、Rock 0.75、Metal 0.40、Soil 0.70、Concrete 0.65。
 - `Workspace.Gravity` の既定値は `(0, -196.2, 0)` stud/s²。重力は固定のワールド Y 軸に限定しない。
 - Workspace 以下の `BaseCube` を剛体として扱い、物理演算にはワールド座標を使用する。`Cube` は指定された形状、その他の `BaseCube` は Block 形状を使う。`Anchored` は静的物体としてシミュレーションから動かない。明示的な位置変更は次回の同期で反映する。
 - 円形断面の Cylinder は Bepu の `Cylinder` を使用する。楕円断面は上下各 12 点の凸包で近似する。それ以外は描画メッシュの頂点を使う凸包。サイズ・形状・固定状態の変更時は剛体を作り直す。
-- 物理は更新ごとに固定刻み 1/60 秒進む。メインループの更新頻度は既定で 60 Hz。`--hz <正の整数>` で実時間あたりの更新目標を指定できる。再生の描画は別の周期で平均 30 Hz を上限とする。GPU で最新と直前のシーン画像を合成して動きに残像を付ける。GUI と、実際の描画間隔から算出する FPS・最大フレーム間隔の表示は、その後に描画する。`--skip-water` を指定した再生では、実行中の地形の未処理セル訪問が合計 2,048 件以上になると描画を 1 Hz に落とし、水の処理に空き時間を使う。水の初期読み込みと活動セルがすべてなくなるか流動が停止したら、次の描画をすぐに行い通常の周期に戻す。入力・物理・水の更新周期は維持する。衝突には `CanCollide` を使用する。
+- 物理はシミュレーション時間で固定刻み 1/60 秒進む。`Main()` が実時間を蓄積し、1 回のループで最大 8 刻みまで進める。上限を超えた整数刻みは破棄し、端数は保持する。`--time-scale <正の有限数>` は既定 1 で、メイン更新・Source の `Sleep`・キャラクター入力・物理・水を同じ倍率で進める。描画と Watchman の Heartbeat は実時間に従う。旧 `--hz` オプションは廃止する。再生の描画は別の周期で平均 30 Hz を上限とする。GPU で最新と直前のシーン画像を合成して動きに残像を付ける。GUI と、実際の描画間隔から算出する FPS・最大フレーム間隔の表示は、その後に描画する。`--skip-water` を指定した再生では、実行中の地形の未処理セル訪問が合計 2,048 件以上になると描画を 1 Hz に落とし、水の処理に空き時間を使う。水の初期読み込みと活動セルがすべてなくなるか流動が停止したら、次の描画をすぐに行い通常の周期に戻す。入力・物理・水の更新周期は維持する。衝突には `CanCollide` を使用する。
 - 現状、剛体を作り直すと速度は引き継がれない。複数 Cube を一体化する物理アセンブリや `CanTouch` の通知処理は未実装。
 - `VectorForce` は同じ Workspace に属する `Target`（`BaseCube`）の重心に、固定ステップごとに力を加える。`Force` は kg·stud/s² のワールドベクトルで、既定値はゼロ。`Direction` を設定するとそのワールド方向に `Force` の大きさを適用する。`TargetPosition` を設定すると `Direction` より優先し、各ステップで対象のワールド位置から指定座標への方向を求める。ゼロ方向、目標との位置一致、参照未設定、固定された対象では力を加えない。複数の `VectorForce` の作用は加算される。
 
@@ -93,12 +94,12 @@
 
 - `dotnet run -- scene.rcbn` でシーンを起動する。引数なしではデモを起動する。起動するシーンには `Application` 直下に一つの `Workspace` が必要。操作には直下の最初の `User` を使い、カメラはその `Camera` 参照、直下の最初の `Camera`、既定カメラの順に選ぶ。
 - UTF-8 の単一 YAML 文書に `recubin.type: scene`、`recubin.version: 2`、`Application` を指定する。 `Children` の各項目は `ClassName` と任意の `Name`、`Properties`、`Children` を持つ。名前を省略するとクラス名を使う。ルートの `Properties` は空または省略とする。
-- 読み込み対象は Instance、Workspace、Folder、Resource、Source、Spatial、Model、BaseCube、Cube、MeshCube、Illusion、Humanoid、Camera、User、ScreenGui、Frame、TextLabel、TextButton、および「照明と天球」に記載の 5 クラス。既存クラスで読み込める値は Workspace の Gravity、Spatial の Position と Rotation、BaseCube の Size・Color・Transparency・Anchored・CanCollide・CanTouch、Cube の Shape、Camera の Mode・MoveSpeed・RotationSpeed・LocalRotationOption、User の UpVector。省略時はクラスの既定値を使う。
+- 読み込み対象は Instance、Workspace、Folder、Resource、Source、Spatial、Model、BaseCube、Cube、MeshCube、Illusion、Humanoid、Camera、User、ScreenGui、Frame、TextLabel、TextButton、および「照明と天球」に記載の 5 クラス。既存クラスで読み込める値は Workspace の Gravity、Spatial の Position と Rotation、BaseCube の Size・Material・Color・Transparency・Anchored・CanCollide・CanTouch、Cube の Shape、Camera の Mode・MoveSpeed・RotationSpeed・LocalRotationOption、User の UpVector。省略時はクラスの既定値を使う。
 - 位置・重力・サイズ・上方向は `[x, y, z]`、色は `[r, g, b]`、回転はクォータニオン `[x, y, z, w]`、LocalRotationOption は真偽値の `[x, y, z]` で指定する。位置と回転はローカル変換として合成する。Model の中心は既存の規則で更新され、子のワールド変換は保たれる。
 - Model の PrimaryCube と User の Camera・Character は、`/Workspace/Character/Root` のように Application 直下から名前をたどる。名前中の `~` と `/` はそれぞれ `~0` と `~1` で表す。参照は全インスタンスの構築後に解決し、省略または `null` で未設定にできる。旧バージョン、同じ親の下の同名、未対応クラス・プロパティ、無効な参照などは読み込みエラーとする。
 - `VectorForce` は `Target` を同じ参照形式で保存する。`Force`、`Direction`、`TargetPosition` は `[x, y, z]` で指定し、`Direction` と `TargetPosition` は省略または `null` で未設定にできる。Explorer から追加し、Properties で編集できる。
 - User の `GravityCenter` は `[x, y, z]` で指定し、省略または `null` で未設定にできる。
-- 内部サービスの FileManager が読み込みと Windows のファイル選択を担当する。選択をキャンセルした場合は空文字列を返す。保存は同じ `.rcbn` v2 形式でファイルに書き出す。
+- 内部サービスの FileManager が読み込みと Windows のファイル選択を担当する。読み込み検証は不正値を受け付けず、構造上続行できる範囲で複数エラーを行・列番号とともに集約する。保存は同じ `.rcbn` v2 形式でファイルに書き出す。
 
 ```yaml
 recubin:
@@ -152,7 +153,7 @@ Application:
 
 - 起動時は SDL3 で `intro.png` をプライマリ画面の中央に表示する。Avalonia のエディターウィンドウが開くと自動で閉じる。
 
-- `dotnet run --project editor/Recubin.Editor.csproj -- scene.rcbn` でエディターを起動する。パスを省略して Toolbar の Open からシーンを開くこともできる。Reload はファイルから読み直す。Frame は選択した Instance またはシーンを表示範囲に収める。Play は保存済みのシーンを別プロセスで再生する。未保存の変更は Save してから再生する。Stop または再生ウィンドウを閉じると再生が終了し、エンジンの診断はステータスに表示される。Explorer と Viewport は編集用のシーンを表示する。
+- `dotnet run --project editor/Recubin.Editor.csproj -- scene.rcbn` でエディターを起動する。パスを省略して Toolbar の Open からシーンを開くこともできる。初回・Open・Reload の読み込みに失敗した場合は検証エラーを一覧表示し、全文をクリップボードへコピーできる。Play が失敗してエンジン診断が出た場合も全文を同じ形式で表示し、コピーできる。Frame は選択した Instance またはシーンを表示範囲に収める。Play は保存済みのシーンを別プロセスで再生する。未保存の変更は Save してから再生する。Stop または再生ウィンドウを閉じると再生が終了する。Explorer と Viewport は編集用のシーンを表示する。
 - Explorer は読み込んだ Application とその子を表示する。起動直後は空。Viewport は Application 直下に Workspace が一つあるときに、既存レンダラーでシーンを描画する。左右のドック位置、分割幅、タブ表示を変更できる。
 - 空の Viewport の「or make a template scene」から未保存のシーンを作成できる。Application 直下に Workspace、Camera、Camera を参照する User を置く。Workspace には Lighting と平行光、および位置 `(0, -16, 0)`、サイズ `(2048, 32, 2048)`、`Anchored = true` の Baseplate を置く。最初の Save または Save As で保存先を選ぶ。
 - Viewport をクリックしてフォーカスすると、プレビュー用カメラは常に Free モードで操作できる。WASD で移動、Q/E で下降・上昇、矢印キーで回転し、Ctrl+←/→ でカメラの Z 軸まわりに回転する。シーンのカメラモードに関わらず、操作の対象はプレビュー用カメラで、シーンのカメラやキャラクターは書き換えない。

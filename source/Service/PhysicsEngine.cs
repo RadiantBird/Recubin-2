@@ -17,7 +17,6 @@ internal partial class PhysicsEngine : Service, IDisposable {
     private readonly Dictionary<BaseCube, PhysicsBody> bodies = new();
     private readonly Dictionary<CollidableReference, BaseCube> collidables = new();
     private readonly List<VectorForce> vectorForces = new();
-    private float accumulatedTime;
 
     private sealed class PhysicsBody {
         public TypedIndex Shape;
@@ -29,6 +28,8 @@ internal partial class PhysicsEngine : Service, IDisposable {
         public Vector3 Center;
         public Vector3 LastPosition;
         public Quaternion LastRotation;
+        public Material Material;
+        public float Mass;
     }
 
     public PhysicsEngine(Workspace workspace) {
@@ -47,7 +48,13 @@ internal partial class PhysicsEngine : Service, IDisposable {
         }
         public bool AllowContactGeneration(int workerIndex, CollidablePair pair, int childIndexA, int childIndexB) => true;
         public bool ConfigureContactManifold<TManifold>(int workerIndex, CollidablePair pair, ref TManifold manifold, out PairMaterialProperties material) where TManifold : unmanaged, IContactManifold<TManifold> {
-            material = new PairMaterialProperties { FrictionCoefficient = 1f, MaximumRecoveryVelocity = 2f, SpringSettings = new SpringSettings(30, 1) };
+            var a = engine.GetPhysicalProperties(pair.A);
+            var b = engine.GetPhysicalProperties(pair.B);
+            material = new PairMaterialProperties {
+                FrictionCoefficient = (a.Friction + b.Friction) * 0.5f,
+                MaximumRecoveryVelocity = MathF.Max(a.MaximumRecoveryVelocity, b.MaximumRecoveryVelocity),
+                SpringSettings = a.SpringSettings
+            };
             return true;
         }
         public bool ConfigureContactManifold(int workerIndex, CollidablePair pair, int childIndexA, int childIndexB, ref ConvexContactManifold manifold) => true;
@@ -105,7 +112,10 @@ internal partial class PhysicsEngine : Service, IDisposable {
         }
         Quaternion rotation = cube.WorldCFrame.Rotation;
         var pose = new RigidPose(cube.WorldPosition / StudsPerMeter + Vector3.Transform(center, rotation), rotation);
-        var entry = new PhysicsBody { Shape = shape, Anchored = cube.Anchored, Size = cube.Size, Type = type, Center = center, LastPosition = cube.WorldPosition, LastRotation = rotation };
+        var entry = new PhysicsBody {
+            Shape = shape, Anchored = cube.Anchored, Size = cube.Size, Type = type, Center = center,
+            LastPosition = cube.WorldPosition, LastRotation = rotation, Material = cube.Material, Mass = cube.Mass
+        };
         if (cube.Anchored) {
             entry.Static = simulation.Statics.Add(new StaticDescription(pose, shape));
             collidables.Add(new CollidableReference(entry.Static), cube);
@@ -130,6 +140,7 @@ internal partial class PhysicsEngine : Service, IDisposable {
     }
 
     public void Update(float deltaTime) {
+        if (!float.IsFinite(deltaTime) || deltaTime <= 0) throw new ArgumentOutOfRangeException(nameof(deltaTime));
         var cubes = new HashSet<BaseCube>();
         vectorForces.Clear();
         if (terrainTreeDirty) terrains.Clear();
@@ -147,19 +158,24 @@ internal partial class PhysicsEngine : Service, IDisposable {
             }
             if (!bodies.TryGetValue(cube, out entry)) {
                 Add(cube, type);
-            } else if (!entry.Anchored && (entry.LastPosition != cube.WorldPosition || entry.LastRotation != cube.WorldCFrame.Rotation)) {
-                var body = simulation.Bodies[entry.Body];
-                body.Awake = true;
-                body.Pose = new RigidPose(cube.WorldPosition / StudsPerMeter + Vector3.Transform(entry.Center, cube.WorldCFrame.Rotation), cube.WorldCFrame.Rotation);
+            } else {
+                if (entry.Material != cube.Material || entry.Mass != cube.Mass) {
+                    BodyVelocity velocity = default;
+                    if (!entry.Anchored) velocity = simulation.Bodies[entry.Body].Velocity;
+                    Remove(cube);
+                    Add(cube, type);
+                    entry = bodies[cube];
+                    if (!entry.Anchored) simulation.Bodies[entry.Body].Velocity = velocity;
+                } else if (!entry.Anchored && (entry.LastPosition != cube.WorldPosition || entry.LastRotation != cube.WorldCFrame.Rotation)) {
+                    var body = simulation.Bodies[entry.Body];
+                    body.Awake = true;
+                    body.Pose = new RigidPose(cube.WorldPosition / StudsPerMeter + Vector3.Transform(entry.Center, cube.WorldCFrame.Rotation), cube.WorldCFrame.Rotation);
+                }
             }
         }
-        accumulatedTime += deltaTime;
-        while (accumulatedTime >= StepDuration) {
-            ApplyVectorForces();
-            UpdateTerrain(StepDuration);
-            using (TerrainProfile.Measure("physics_simulation")) simulation.Timestep(StepDuration);
-            accumulatedTime -= StepDuration;
-        }
+        ApplyVectorForces(deltaTime);
+        UpdateTerrain(deltaTime);
+        using (TerrainProfile.Measure("physics_simulation")) simulation.Timestep(deltaTime);
         var poses = new List<(BaseCube Cube, PhysicsBody Entry, CFrame Transform, int Depth)>();
         foreach (var (cube, entry) in bodies) {
             CFrame transform;
@@ -184,7 +200,7 @@ internal partial class PhysicsEngine : Service, IDisposable {
         }
     }
 
-    private void ApplyVectorForces() {
+    private void ApplyVectorForces(float deltaTime) {
         foreach (var force in vectorForces) {
             if (force.Target is not { } cube || !bodies.TryGetValue(cube, out var entry) ||
                 entry.Anchored || !BelongsToWorkspace(cube.Parent)) continue;
@@ -192,7 +208,7 @@ internal partial class PhysicsEngine : Service, IDisposable {
             var body = simulation.Bodies[entry.Body];
             var pose = body.Pose;
             Vector3 position = (pose.Position - Vector3.Transform(entry.Center, pose.Orientation)) * StudsPerMeter;
-            Vector3 impulse = force.GetImpulse(position, StepDuration / StudsPerMeter);
+            Vector3 impulse = force.GetImpulse(position, deltaTime / StudsPerMeter);
             if (impulse == Vector3.Zero || !float.IsFinite(impulse.X) || !float.IsFinite(impulse.Y) || !float.IsFinite(impulse.Z)) continue;
 
             body.Awake = true;
@@ -230,6 +246,12 @@ internal partial class PhysicsEngine : Service, IDisposable {
             var angular = body.Velocity.Angular;
             body.Velocity.Angular = up * Vector3.Dot(angular, up);
         }
+    }
+
+    private PhysicalProperties GetPhysicalProperties(CollidableReference reference) {
+        if (collidables.TryGetValue(reference, out var cube)) return PhysicalProperties.For(cube.Material);
+        if (terrainCollidables.TryGetValue(reference, out var material)) return PhysicalProperties.ForTerrainSurface(material);
+        return PhysicalProperties.For(Material.Plastic);
     }
 
     public void Dispose() {

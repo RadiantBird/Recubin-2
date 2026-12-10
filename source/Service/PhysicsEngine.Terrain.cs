@@ -14,17 +14,22 @@ internal partial class PhysicsEngine {
     private const int InactiveTerrainShapeLimit = 32;
     private readonly List<SmoothTerrain> terrains = new();
     private readonly Dictionary<SmoothTerrain,TerrainPhysics> terrainPhysics = new();
-    private readonly HashSet<CollidableReference> terrainCollidables = new();
+    private readonly Dictionary<CollidableReference,TerrainMaterial> terrainCollidables = new();
     private readonly BufferPool?[] terrainMeshWorkerPools = new BufferPool?[3];
     private bool terrainTreeDirty = true;
     private float fluidTime;
     private int nextFluidTerrain;
     private bool fluidFallbackPending;
 
-    private readonly record struct CachedTerrainShape(VoxelCoord Key, TypedIndex Shape, BufferPool Pool);
+    private readonly record struct CachedTerrainShape(VoxelCoord Key,
+        Dictionary<TerrainMaterial,(TypedIndex Shape,BufferPool Pool)> Shapes);
+
+    private sealed class TerrainStatic {
+        internal readonly Dictionary<TerrainMaterial,(StaticHandle Handle,TypedIndex Shape,BufferPool Pool)> Parts = new();
+    }
 
     private sealed class TerrainPhysics {
-        internal readonly Dictionary<VoxelCoord,(StaticHandle Handle, TypedIndex Shape, BufferPool Pool)> Statics = new();
+        internal readonly Dictionary<VoxelCoord,TerrainStatic> Statics = new();
         internal readonly Dictionary<VoxelCoord,LinkedListNode<CachedTerrainShape>> Inactive = new();
         internal readonly LinkedList<CachedTerrainShape> InactiveLru = new();
         internal readonly HashSet<VoxelCoord> Invalid = new();
@@ -179,7 +184,7 @@ internal partial class PhysicsEngine {
             if (state.Statics.ContainsKey(key)) continue;
             Vector3 position = terrain.ChunkOrigin(key)/StudsPerMeter;
             if (state.Inactive.TryGetValue(key,out var inactive)) {
-                RegisterTerrainStatic(state,key,position,inactive.Value.Shape,inactive.Value.Pool);
+                RegisterTerrainStatic(state,key,position,inactive.Value.Shapes);
                 state.Inactive.Remove(key);
                 state.InactiveLru.Remove(inactive);
                 RecordTerrainShape("terrain_collider_reuse",key);
@@ -194,7 +199,7 @@ internal partial class PhysicsEngine {
         bool incremental = state.Interest.Count != 0;
         if (incremental) TerrainProfile.Record("terrain_collider_incremental_batch",pending.Count);
         int workers = Math.Min(pending.Count,Math.Min(Environment.ProcessorCount,1 + terrainMeshWorkerPools.Length));
-        var prepared = new (Mesh Mesh, BufferPool Pool)?[pending.Count];
+        var prepared = new (Dictionary<TerrainMaterial,Mesh> Meshes, BufferPool Pool)?[pending.Count];
         var measured = TerrainProfile.Enabled
             ? new (double WaitMs, double BuildMs, long AllocatedBytes, double JitMs)[pending.Count]
             : null;
@@ -222,14 +227,14 @@ internal partial class PhysicsEngine {
             }
             for (int i = 0; i < pending.Count; i++) {
                 var (key,position,_) = pending[i];
-                var (mesh,owner) = prepared[i]!.Value;
-                AddTerrainStatic(state,key,position,mesh,owner);
+                var (meshes,owner) = prepared[i]!.Value;
+                AddTerrainStatic(state,key,position,meshes,owner);
                 prepared[i] = null;
                 RecordTerrainShape("terrain_collider_new",key);
             }
         } finally {
             foreach (var entry in prepared) {
-                if (entry is { } unused) unused.Mesh.Dispose(unused.Pool);
+                if (entry is { } unused) foreach (var mesh in unused.Meshes.Values) mesh.Dispose(unused.Pool);
             }
         }
 
@@ -238,13 +243,13 @@ internal partial class PhysicsEngine {
             BufferPool owner = worker == 0 ? pool : terrainMeshWorkerPools[worker-1] ??= new();
             for (int i = worker; i < pending.Count; i += workers) {
                 if (measured == null) {
-                    prepared[i] = (BuildTerrainMesh(pending[i].Source,scale,owner,incremental),owner);
+                    prepared[i] = (BuildTerrainMeshes(pending[i].Source,scale,owner,incremental),owner);
                     continue;
                 }
                 long started = Stopwatch.GetTimestamp();
                 long allocated = GC.GetAllocatedBytesForCurrentThread();
                 var jit = JitInfo.GetCompilationTime(currentThread:true);
-                prepared[i] = (BuildTerrainMesh(pending[i].Source,scale,owner,incremental),owner);
+                prepared[i] = (BuildTerrainMeshes(pending[i].Source,scale,owner,incremental),owner);
                 measured[i] = (Stopwatch.GetElapsedTime(batchStart,started).TotalMilliseconds,
                     Stopwatch.GetElapsedTime(started).TotalMilliseconds,
                     GC.GetAllocatedBytesForCurrentThread()-allocated,
@@ -253,18 +258,40 @@ internal partial class PhysicsEngine {
         }
     }
 
-    private static Mesh BuildTerrainMesh(TerrainMesh mesh, float scale, BufferPool owner, bool incremental = false) {
-        owner.Take<Triangle>(mesh.Indices.Length/3,out var triangles);
+    private static Dictionary<TerrainMaterial,Mesh> BuildTerrainMeshes(TerrainMesh mesh, float scale, BufferPool owner,
+        bool incremental = false, TerrainMaterial? onlyMaterial = null) {
+        var trianglesByMaterial = new Dictionary<TerrainMaterial,List<int>>();
+        int triangleCount = mesh.Indices.Length / 3;
+        for (int triangle = 0; triangle < triangleCount; triangle++) {
+            TerrainMaterial material = mesh.TriangleMaterials is { Length: > 0 } materials
+                ? materials[triangle] : TerrainMaterial.Rock;
+            if (material == TerrainMaterial.None) material = TerrainMaterial.Rock;
+            if (onlyMaterial is { } filter && material != filter) continue;
+            if (!trianglesByMaterial.TryGetValue(material,out var selected)) trianglesByMaterial.Add(material,selected = new());
+            selected.Add(triangle);
+        }
+
+        var result = new Dictionary<TerrainMaterial,Mesh>();
         try {
-            // Terrain triangles face outward counterclockwise. Bepu's meshes collide from the clockwise side.
-            for (int i = 0; i < triangles.Length; i++) {
-                int index = i*3;
-                triangles[i] = new(mesh.Vertices[mesh.Indices[index]].Position*scale,
-                    mesh.Vertices[mesh.Indices[index+2]].Position*scale,mesh.Vertices[mesh.Indices[index+1]].Position*scale);
+            foreach (var (material,trianglesForMaterial) in trianglesByMaterial) {
+                owner.Take<Triangle>(trianglesForMaterial.Count,out var triangles);
+                try {
+                    // Terrain triangles face outward counterclockwise. Bepu's meshes collide from the clockwise side.
+                    for (int i = 0; i < triangles.Length; i++) {
+                        int index = trianglesForMaterial[i] * 3;
+                        triangles[i] = new(mesh.Vertices[mesh.Indices[index]].Position*scale,
+                            mesh.Vertices[mesh.Indices[index+2]].Position*scale,mesh.Vertices[mesh.Indices[index+1]].Position*scale);
+                    }
+                    Mesh built = incremental ? BuildIncrementalTerrainMesh(triangles,owner) : new Mesh(triangles,Vector3.One,owner);
+                    result.Add(material,built);
+                } catch {
+                    owner.Return(ref triangles);
+                    throw;
+                }
             }
-            return incremental ? BuildIncrementalTerrainMesh(triangles,owner) : new Mesh(triangles,Vector3.One,owner);
+            return result;
         } catch {
-            owner.Return(ref triangles);
+            foreach (var built in result.Values) built.Dispose(owner);
             throw;
         }
     }
@@ -288,47 +315,70 @@ internal partial class PhysicsEngine {
         }
     }
 
-    private void AddTerrainStatic(TerrainPhysics state, VoxelCoord key, Vector3 position, Mesh mesh, BufferPool owner) {
+    private void AddTerrainStatic(TerrainPhysics state, VoxelCoord key, Vector3 position,
+        Dictionary<TerrainMaterial,Mesh> meshes, BufferPool owner) {
         using var timing = TerrainProfile.Measure("terrain_collider_add");
-        TypedIndex shape = simulation.Shapes.Add(mesh);
+        var shapes = new Dictionary<TerrainMaterial,(TypedIndex Shape,BufferPool Pool)>();
         try {
-            RegisterTerrainStatic(state,key,position,shape,owner);
+            foreach (var (material,mesh) in meshes) shapes.Add(material,(simulation.Shapes.Add(mesh),owner));
+            RegisterTerrainStatic(state,key,position,shapes);
         } catch {
-            simulation.Shapes.Remove(shape);
+            // The caller still owns the meshes until the prepared batch is committed.
+            foreach (var (shape,_) in shapes.Values) simulation.Shapes.Remove(shape);
             throw;
         }
     }
 
-    private void RegisterTerrainStatic(TerrainPhysics state, VoxelCoord key, Vector3 position, TypedIndex shape, BufferPool owner) {
-        StaticHandle handle = simulation.Statics.Add(new StaticDescription(position,shape));
-        terrainCollidables.Add(new CollidableReference(handle));
-        state.Statics.Add(key,(handle,shape,owner));
+    private void RegisterTerrainStatic(TerrainPhysics state, VoxelCoord key, Vector3 position,
+        Dictionary<TerrainMaterial,(TypedIndex Shape,BufferPool Pool)> shapes) {
+        var entry = new TerrainStatic();
+        try {
+            foreach (var (material,(shape,owner)) in shapes) {
+                StaticHandle handle = simulation.Statics.Add(new StaticDescription(position,shape));
+                var reference = new CollidableReference(handle);
+                terrainCollidables.Add(reference,material);
+                entry.Parts.Add(material,(handle,shape,owner));
+            }
+            state.Statics.Add(key,entry);
+        } catch {
+            foreach (var (handle,_,_) in entry.Parts.Values) {
+                terrainCollidables.Remove(new CollidableReference(handle));
+                simulation.Statics.Remove(handle);
+            }
+            throw;
+        }
     }
 
     private void RemoveTerrainStatic(TerrainPhysics state, VoxelCoord key, bool retainShape = false) {
         if (!state.Statics.Remove(key,out var entry)) return;
         using var timing = TerrainProfile.Measure("terrain_collider_remove");
-        terrainCollidables.Remove(new CollidableReference(entry.Handle));
-        simulation.Statics.Remove(entry.Handle);
+        var shapes = new Dictionary<TerrainMaterial,(TypedIndex Shape,BufferPool Pool)>();
+        foreach (var (material,(handle,shape,owner)) in entry.Parts) {
+            terrainCollidables.Remove(new CollidableReference(handle));
+            simulation.Statics.Remove(handle);
+            shapes.Add(material,(shape,owner));
+        }
+
         if (!retainShape) {
-            simulation.Shapes.RemoveAndDispose(entry.Shape,entry.Pool);
+            foreach (var (shape,owner) in shapes.Values) simulation.Shapes.RemoveAndDispose(shape,owner);
             return;
         }
 
-        CacheTerrainShape(state,key,entry.Shape,entry.Pool);
+        CacheTerrainShape(state,key,shapes);
         RecordTerrainShape("terrain_collider_retire",key);
     }
 
-    private void CacheTerrainShape(TerrainPhysics state, VoxelCoord key, TypedIndex shape, BufferPool owner) {
+    private void CacheTerrainShape(TerrainPhysics state, VoxelCoord key,
+        Dictionary<TerrainMaterial,(TypedIndex Shape,BufferPool Pool)> shapes) {
         if (state.Inactive.Count == InactiveTerrainShapeLimit) DiscardTerrainShape(state,state.InactiveLru.Last!);
-        state.Inactive.Add(key,state.InactiveLru.AddFirst(new CachedTerrainShape(key,shape,owner)));
+        state.Inactive.Add(key,state.InactiveLru.AddFirst(new CachedTerrainShape(key,shapes)));
     }
 
     private void DiscardTerrainShape(TerrainPhysics state, LinkedListNode<CachedTerrainShape> node) {
-        var (key,shape,owner) = node.Value;
+        var (key,shapes) = node.Value;
         state.Inactive.Remove(key);
         state.InactiveLru.Remove(node);
-        simulation.Shapes.RemoveAndDispose(shape,owner);
+        foreach (var (shape,owner) in shapes.Values) simulation.Shapes.RemoveAndDispose(shape,owner);
     }
 
     private void ClearInactiveTerrainShapes(TerrainPhysics state) {
@@ -347,5 +397,5 @@ internal partial class PhysicsEngine {
     }
 
     private bool CanCollide(CollidableReference reference) =>
-        terrainCollidables.Contains(reference) || (collidables.TryGetValue(reference,out var cube) && cube.CanCollide);
+        terrainCollidables.ContainsKey(reference) || (collidables.TryGetValue(reference,out var cube) && cube.CanCollide);
 }

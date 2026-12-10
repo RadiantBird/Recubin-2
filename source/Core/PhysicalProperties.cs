@@ -1,18 +1,27 @@
+using BepuPhysics.Constraints;
+
 namespace Recubin;
 
-struct PhysicalProperties {
-    float Density = 1.0f;
-    float Friction = 1.0f;
-    float Elasticity = 1.0f;
+internal readonly record struct PhysicalProperties(
+    float Density, float Friction, SpringSettings SpringSettings, float MaximumRecoveryVelocity) {
+    internal static PhysicalProperties For(Material material) => material switch {
+        Material.Plastic => new(0.13125f, 0.45f, DefaultSpringSettings, 2f),
+        Material.PlasticBrick => new(0.060125f, 0.45f, DefaultSpringSettings, 2f),
+        Material.Wood => new(0.0625f, 0.55f, DefaultSpringSettings, 2f),
+        Material.Rock => new(0.3375f, 0.75f, DefaultSpringSettings, 2f),
+        Material.Metal => new(0.98125f, 0.40f, DefaultSpringSettings, 2f),
+        _ => throw new ArgumentOutOfRangeException(nameof(material))
+    };
 
-    public PhysicalProperties(Material material = Material.Plastic) {
-        switch (material) {
-            case Material.Plastic:
-                Density = 0.060125f; // Lego brick density in studs (481kg/m^3)
-                break;
-            default:
-                // \(^^)/
-                break;
-        }
-    }
+    internal static PhysicalProperties For(TerrainMaterial material) => material switch {
+        TerrainMaterial.None or TerrainMaterial.Rock => For(Material.Rock),
+        TerrainMaterial.Soil => new(0.20f, 0.70f, DefaultSpringSettings, 2f),
+        TerrainMaterial.Concrete => new(0.30f, 0.65f, DefaultSpringSettings, 2f),
+        _ => throw new ArgumentOutOfRangeException(nameof(material))
+    };
+
+    internal static PhysicalProperties ForTerrainSurface(TerrainMaterial material) =>
+        material == TerrainMaterial.None ? For(Material.Rock) : For(material);
+
+    internal static SpringSettings DefaultSpringSettings => new(30, 1);
 }

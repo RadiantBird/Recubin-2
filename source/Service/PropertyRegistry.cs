@@ -76,6 +76,7 @@ internal static class PropertyRegistry {
         RegisterValue<Planet>(nameof(Planet.AngularDiameter), (x, v, n) => x.AngularDiameter = ReadNumber(v, n), x => Number(x.AngularDiameter));
 
         RegisterValue<BaseCube>(nameof(BaseCube.Size), (cube, value, name) => cube.Size = ReadVector(value, name), cube => Vector(cube.Size));
+        RegisterValue<BaseCube>(nameof(BaseCube.Material), (cube, value, name) => cube.Material = ReadEnum<Material>(value, name), cube => new YamlScalarNode(cube.Material.ToString()));
         RegisterValue<BaseCube>(nameof(BaseCube.Color), (cube, value, name) => {
             var color = ReadVector(value, name);
             cube.Color = new Color3(color.X, color.Y, color.Z);

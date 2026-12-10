@@ -1,0 +1,92 @@
+recubin:
+  type: scene
+  version: 2
+Application:
+  Children:
+    - ClassName: Camera
+      Properties:
+        Position: [0, 19, 47]
+        Rotation: [-0.2588190451, 0, 0, 0.9659258263]
+        MoveSpeed: 24
+    - ClassName: Workspace
+      Children:
+        - ClassName: DirectionalLight
+          Name: Sun
+          Properties:
+            Direction: [-1, -2, -1]
+        - ClassName: SmoothTerrain
+          Name: TerrainSlope
+          Properties:
+            FilePath: ../../Assets/SmoothTerrainTest.sterrain
+        - ClassName: Cube
+          Name: TerrainRamp
+          Properties:
+            Shape: Wedge
+            Position: [0, 4, 1]
+            Size: [12, 4, 8]
+            Material: Metal
+            Color: [0.36, 0.43, 0.52]
+            Anchored: true
+        - ClassName: Cube
+          Name: TerrainBall
+          Properties:
+            Shape: Ball
+            Position: [-2, 5.9, 3]
+            Size: [1.4, 1.4, 1.4]
+            Material: Metal
+            Color: [0.95, 0.58, 0.16]
+        - ClassName: Cube
+          Name: TerrainBox
+          Properties:
+            Position: [2, 5.9, 3]
+            Size: [1.4, 1.4, 1.4]
+            Material: PlasticBrick
+            Color: [0.2, 0.72, 0.82]
+        - ClassName: Cube
+          Name: TerrainStopper
+          Properties:
+            Position: [0, 2.1, -5]
+            Size: [12, 2.2, 1]
+            Material: Rock
+            Color: [0.78, 0.3, 0.22]
+            Anchored: true
+        - ClassName: Cube
+          Name: CubeRampFloor
+          Properties:
+            Position: [0, -0.5, 25]
+            Size: [18, 1, 20]
+            Material: Rock
+            Color: [0.32, 0.35, 0.39]
+            Anchored: true
+        - ClassName: Cube
+          Name: CubeRamp
+          Properties:
+            Shape: Wedge
+            Position: [0, 2, 25]
+            Size: [12, 4, 8]
+            Material: Metal
+            Color: [0.36, 0.43, 0.52]
+            Anchored: true
+        - ClassName: Cube
+          Name: CubeBall
+          Properties:
+            Shape: Ball
+            Position: [-2, 3.9, 27]
+            Size: [1.4, 1.4, 1.4]
+            Material: Metal
+            Color: [0.95, 0.58, 0.16]
+        - ClassName: Cube
+          Name: CubeBox
+          Properties:
+            Position: [2, 3.9, 27]
+            Size: [1.4, 1.4, 1.4]
+            Material: PlasticBrick
+            Color: [0.2, 0.72, 0.82]
+        - ClassName: Cube
+          Name: CubeStopper
+          Properties:
+            Position: [0, 1.5, 13.5]
+            Size: [12, 3, 1]
+            Material: Rock
+            Color: [0.78, 0.3, 0.22]
+            Anchored: true

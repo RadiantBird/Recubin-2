@@ -4,6 +4,16 @@ namespace Recubin;
 
 public class BaseCube : Spatial {
     public Color3 Color { get; set; } = new(1f, 1f, 1f);
+    private Material material = Material.Plastic;
+    public Material Material {
+        get => material;
+        set {
+            if (material == value) return;
+            _ = PhysicalProperties.For(value);
+            material = value;
+            Model.UpdateAncestorCenters(Parent, null);
+        }
+    }
     private float transparency;
     public float Transparency {
         get => transparency;
@@ -13,7 +23,17 @@ public class BaseCube : Spatial {
     public bool CanCollide = true;
     public bool CanTouch = true;
 
-    public float Mass { get; private set; } = 1.0f;
+    public float Mass => PhysicalProperties.For(Material).Density * Volume;
 
-    public Vector3 Size = Vector3.One;
+    private Vector3 size = Vector3.One;
+    public Vector3 Size {
+        get => size;
+        set {
+            if (size == value) return;
+            size = value;
+            Model.UpdateAncestorCenters(Parent, null);
+        }
+    }
+
+    internal virtual float Volume => MathF.Abs(Size.X * Size.Y * Size.Z);
 }

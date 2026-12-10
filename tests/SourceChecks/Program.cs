@@ -75,6 +75,35 @@ try {
     Directory.SetCurrentDirectory(temporaryDirectory);
     Console.SetError(TextWriter.Synchronized(diagnostics));
     var fileManager = new FileManager();
+    string invalidScene = Path.Combine(sampleDirectory, "InvalidMaterials.rcbn");
+    File.WriteAllText(invalidScene, """
+        recubin:
+          type: scene
+          version: 2
+        Application:
+          Children:
+            - ClassName: Workspace
+              Children:
+                - ClassName: Cube
+                  Name: First
+                  Properties:
+                    Material: Concrete
+                    UnknownSetting: true
+                - ClassName: Cube
+                  Name: Second
+                  Properties:
+                    Material: Unknown
+        """);
+    try {
+        fileManager.Load(invalidScene);
+        throw new InvalidOperationException("Invalid scene materials must be rejected.");
+    }
+    catch (InvalidDataException ex) {
+        Check(ex.Message.Contains("Unknown Material 'Concrete'", StringComparison.Ordinal) &&
+            ex.Message.Contains("Unknown Material 'Unknown'", StringComparison.Ordinal) &&
+            ex.Message.Contains("Unknown property 'UnknownSetting'", StringComparison.Ordinal),
+            "Scene loading reports every invalid property and material value.");
+    }
     var scene = fileManager.Load(Path.Combine(sampleDirectory, "SpawnCube.rcbn"));
     var workspace = (Workspace)scene.Children["Workspace"];
     var goodSource = (Source)workspace.Children["SpawnCube"];

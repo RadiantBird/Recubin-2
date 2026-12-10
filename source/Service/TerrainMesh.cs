@@ -4,8 +4,8 @@ using System.Numerics;
 namespace Recubin;
 
 internal readonly record struct TerrainVertex(Vector3 Position, Vector3 Normal, Vector3 Color);
-internal sealed record TerrainMesh(TerrainVertex[] Vertices, int[] Indices) {
-    internal static readonly TerrainMesh Empty = new([], []);
+internal sealed record TerrainMesh(TerrainVertex[] Vertices, int[] Indices, TerrainMaterial[]? TriangleMaterials = null) {
+    internal static readonly TerrainMesh Empty = new([], [], []);
 }
 
 internal sealed class TerrainMeshSource {
@@ -188,6 +188,7 @@ internal static partial class TerrainMesher {
 
         var vertices = new List<TerrainVertex>();
         var indices = new List<int>();
+        var triangleMaterials = new List<TerrainMaterial>();
         var edges = new Dictionary<(int,int),int>();
         var corners = new VoxelCoord[8];
         Span<int> inside = stackalloc int[4], outside = stackalloc int[4];
@@ -214,21 +215,22 @@ internal static partial class TerrainMesher {
                 if (timedTetrahedron) metrics!.EndTetrahedron(tetrahedronStarted);
                 if (solidCount is 0 or 4) continue;
                 if (metrics != null) metrics.RecordMixedTetrahedron();
+                TerrainMaterial material = MaterialFor(tetra,mask);
                 Vector3 towardAir = corners[outside[0]].Vector - corners[inside[0]].Vector;
                 if (solidCount == 1) {
-                    Triangle(Edge(inside[0],outside[0]), Edge(inside[0],outside[1]), Edge(inside[0],outside[2]), towardAir);
+                    Triangle(Edge(inside[0],outside[0]), Edge(inside[0],outside[1]), Edge(inside[0],outside[2]), towardAir, material);
                 } else if (solidCount == 3) {
-                    Triangle(Edge(inside[0],outside[0]), Edge(inside[1],outside[0]), Edge(inside[2],outside[0]), towardAir);
+                    Triangle(Edge(inside[0],outside[0]), Edge(inside[1],outside[0]), Edge(inside[2],outside[0]), towardAir, material);
                 } else {
                     int a = Edge(inside[0],outside[0]), b = Edge(inside[0],outside[1]);
                     int c = Edge(inside[1],outside[1]), d = Edge(inside[1],outside[0]);
-                    Triangle(a,b,c,towardAir);
-                    Triangle(a,c,d,towardAir);
+                    Triangle(a,b,c,towardAir,material);
+                    Triangle(a,c,d,towardAir,material);
                 }
             }
         }
         long outputStarted = metrics?.TimingsEnabled == true ? Stopwatch.GetTimestamp() : 0;
-        TerrainMesh result = indices.Count == 0 ? TerrainMesh.Empty : new(vertices.ToArray(),indices.ToArray());
+        TerrainMesh result = indices.Count == 0 ? TerrainMesh.Empty : new(vertices.ToArray(),indices.ToArray(),triangleMaterials.ToArray());
         if (metrics != null) {
             if (metrics.TimingsEnabled) metrics.EndOutputArray(outputStarted);
             metrics.Complete(result);
@@ -236,6 +238,24 @@ internal static partial class TerrainMesher {
         return result;
 
         TerrainCell Sample(VoxelCoord point) => samples[SampleIndex(point)];
+
+        TerrainMaterial MaterialFor(int[] tetra, int mask) {
+            TerrainMaterial selected = TerrainMaterial.None;
+            int selectedCount = 0;
+            foreach (int candidateCorner in tetra) {
+                if ((mask & (1 << candidateCorner)) == 0) continue;
+                TerrainMaterial candidate = Sample(corners[candidateCorner]).Material;
+                int count = 0;
+                foreach (int corner in tetra) {
+                    if ((mask & (1 << corner)) != 0 && Sample(corners[corner]).Material == candidate) count++;
+                }
+                if (count > selectedCount || (count == selectedCount && (ushort)candidate < (ushort)selected)) {
+                    selected = candidate;
+                    selectedCount = count;
+                }
+            }
+            return selected;
+        }
 
         Vector3 Gradient(int point) {
             bool timed = metrics?.BeginGradient() ?? false;
@@ -275,7 +295,7 @@ internal static partial class TerrainMesher {
             return vertices.Count - 1;
         }
 
-        void Triangle(int a, int b, int c, Vector3 towardAir) {
+        void Triangle(int a, int b, int c, Vector3 towardAir, TerrainMaterial material) {
             bool timed = metrics?.BeginTriangle() ?? false;
             long triangleStarted = timed ? Stopwatch.GetTimestamp() : 0;
             Vector3 surface = Vector3.Cross(vertices[b].Position-vertices[a].Position,vertices[c].Position-vertices[a].Position);
@@ -287,6 +307,7 @@ internal static partial class TerrainMesher {
             indices.Add(a);
             if (Vector3.Dot(surface,towardAir) >= 0) { indices.Add(b); indices.Add(c); }
             else { indices.Add(c); indices.Add(b); }
+            triangleMaterials.Add(material);
             if (metrics != null) metrics.RecordTriangleEmitted();
             if (timed) metrics!.EndTriangle(triangleStarted);
         }
@@ -299,6 +320,7 @@ internal static partial class TerrainMesher {
         if (mesh.Indices.Length == 0) return mesh;
         var vertices = (TerrainVertex[])mesh.Vertices.Clone();
         var indices = (int[])mesh.Indices.Clone();
+        var triangleMaterials = mesh.TriangleMaterials;
         var incident = new HashSet<int>[vertices.Length];
         var locked = new bool[vertices.Length];
         for (int i = 0; i < vertices.Length; i++) {
@@ -325,6 +347,10 @@ internal static partial class TerrainMesher {
                 foreach (int neighbor in candidates) if (adjacent.Contains(neighbor)) common++;
                 foreach (int t in incident[keep]) if (incident[remove].Contains(t)) shared++;
                 if (shared != 2 || common != 2) continue;
+                if (triangleMaterials is { Length: > 0 }) {
+                    TerrainMaterial material = triangleMaterials[incident[keep].First() / 3];
+                    if (incident[keep].Concat(incident[remove]).Any(t => triangleMaterials[t / 3] != material)) continue;
+                }
                 if (Vector3.Dot(vertices[keep].Normal,vertices[remove].Normal) < 0.7f) continue;
                 Vector3 position = (vertices[keep].Position+vertices[remove].Position)*0.5f;
                 if (incident[keep].Concat(incident[remove]).Any(t => Flips(t, keep, remove, position))) continue;
@@ -337,6 +363,7 @@ internal static partial class TerrainMesher {
         // Compact both arrays so far LOD reduces vertex upload as well as triangle count.
         var compact = new List<TerrainVertex>();
         var output = new List<int>();
+        var compactMaterials = triangleMaterials == null ? null : new List<TerrainMaterial>();
         var remap = new int[vertices.Length];
         Array.Fill(remap,-1);
         for (int t = 0; t < indices.Length; t += 3) {
@@ -349,8 +376,9 @@ internal static partial class TerrainMesher {
                 }
                 output.Add(remap[i]);
             }
+            compactMaterials?.Add(triangleMaterials![t / 3]);
         }
-        return new(compact.ToArray(),output.ToArray());
+        return new(compact.ToArray(),output.ToArray(),compactMaterials?.ToArray());
 
         void CollectNeighbors(int vertex, HashSet<int> result) {
             result.Clear();

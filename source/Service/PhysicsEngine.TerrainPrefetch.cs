@@ -12,15 +12,17 @@ internal partial class PhysicsEngine {
     private BufferPool? terrainPrefetchPool;
     private TerrainPrefetchJob? terrainPrefetch;
 
-    private sealed class TerrainPrefetchJob(SmoothTerrain terrain, TerrainPhysics state, VoxelCoord key, Task<PrefetchedMesh> work) {
+    private sealed class TerrainPrefetchJob(SmoothTerrain terrain, TerrainPhysics state, VoxelCoord key,
+        TerrainMaterial material, Task<PrefetchedMesh> work) {
         internal readonly SmoothTerrain Terrain = terrain;
         internal readonly TerrainPhysics State = state;
         internal readonly VoxelCoord Key = key;
+        internal readonly TerrainMaterial Material = material;
         internal readonly Task<PrefetchedMesh> Work = work;
         internal bool Invalid;
     }
 
-    private readonly record struct PrefetchedMesh(byte[] Data, int Length, double BuildMs);
+    private readonly record struct PrefetchedMesh(TerrainMaterial Material, byte[] Data, int Length, double BuildMs);
 
     internal bool TryStartTerrainPrefetch() {
         if (terrainPrefetch != null || terrains.Count == 0 || bodies.Count == 0) return false;
@@ -53,9 +55,14 @@ internal partial class PhysicsEngine {
                     if (state.Statics.ContainsKey(key) || state.Inactive.ContainsKey(key)) continue;
                     var mesh = terrain.SolidMesh(key);
                     if (mesh.Indices.Length == 0) return true;
+                    TerrainMaterial[] materials = mesh.TriangleMaterials is { Length: > 0 } triangleMaterials
+                        ? triangleMaterials.Select(material => material == TerrainMaterial.None ? TerrainMaterial.Rock : material).Distinct().ToArray()
+                        : [TerrainMaterial.Rock];
+                    if (materials.Length != 1) continue;
+                    TerrainMaterial material = materials[0];
                     float scale = terrain.CellSize/StudsPerMeter;
                     var owner = terrainPrefetchPool ??= new BufferPool();
-                    terrainPrefetch = new(terrain,state,key,Task.Run(() => BuildPrefetchedMesh(mesh,scale,owner)));
+                    terrainPrefetch = new(terrain,state,key,material,Task.Run(() => BuildPrefetchedMesh(mesh,scale,owner,material)));
                     RecordTerrainShape("terrain_prefetch_start",key);
                     return true;
                 }
@@ -80,21 +87,22 @@ internal partial class PhysicsEngine {
         return nearest;
     }
 
-    private static PrefetchedMesh BuildPrefetchedMesh(TerrainMesh source, float scale, BufferPool owner) {
+    private static PrefetchedMesh BuildPrefetchedMesh(TerrainMesh source, float scale, BufferPool owner, TerrainMaterial material) {
         long started = Stopwatch.GetTimestamp();
-        var mesh = BuildTerrainMesh(source,scale,owner);
+        var meshes = BuildTerrainMeshes(source,scale,owner,onlyMaterial:material);
+        var mesh = meshes[material];
         try {
             int length = mesh.GetSerializedByteCount();
             byte[] data = ArrayPool<byte>.Shared.Rent(length);
             try {
                 mesh.Serialize(data.AsSpan(0,length));
-                return new(data,length,Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                return new(material,data,length,Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             } catch {
                 ArrayPool<byte>.Shared.Return(data);
                 throw;
             }
         } finally {
-            mesh.Dispose(owner);
+            foreach (var built in meshes.Values) built.Dispose(owner);
         }
     }
 
@@ -118,7 +126,9 @@ internal partial class PhysicsEngine {
                 mesh.Dispose(pool);
                 throw;
             }
-            CacheTerrainShape(state,job.Key,shape,pool);
+            CacheTerrainShape(state,job.Key,new Dictionary<TerrainMaterial,(TypedIndex Shape,BufferPool Pool)> {
+                [ready.Material] = (shape,pool)
+            });
             RecordTerrainShape("terrain_prefetch_ready",job.Key);
             TerrainProfile.Record("terrain_prefetch_worker_ms",ready.BuildMs);
         } finally {

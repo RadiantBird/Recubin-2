@@ -10,7 +10,7 @@ internal static class VectorForceChecks {
         var aimed = new Cube { Name = "Aimed", Position = new Vector3(0, 10, 0), Parent = workspace };
         var anchored = new Cube { Name = "Anchored", Anchored = true, Parent = workspace };
         var nested = new Workspace { Name = "Nested", Parent = workspace };
-        var outside = new Cube { Name = "OutsideTarget", Position = new Vector3(0, -10, 0), Parent = nested };
+        var outside = new Cube { Name = "OutsideTarget", Position = new Vector3(0, -10, 0), Material = Material.PlasticBrick, Parent = nested };
 
         var direct = AddForce("Direct", block, new Vector3(120, 0, 0));
         var directed = AddForce("Directed", block, new Vector3(0, 0, 120));
@@ -24,7 +24,7 @@ internal static class VectorForceChecks {
 
         using var physics = new PhysicsEngine(workspace);
         float dt = PhysicsEngine.StepDuration;
-        float displacement = 120 * dt * dt;
+        float displacement = 120 * dt * dt / block.Mass;
         physics.Update(dt);
         Near(block.WorldPosition, new Vector3(displacement, 20 + displacement, 0));
         Near(aimed.WorldPosition, new Vector3(displacement, 10, 0));
@@ -45,9 +45,11 @@ internal static class VectorForceChecks {
             files.Save(path, scene);
             var restored = files.Load(path).Children["Workspace"];
             var restoredForce = (VectorForce)restored.Children["Toward"];
+            var restoredOutside = (Cube)((Workspace)restored.Children["Nested"]).Children["OutsideTarget"];
             if (restoredForce.Target != restored.Children["Aimed"] ||
                 restoredForce.Force != toward.Force || restoredForce.Direction != toward.Direction ||
                 restoredForce.TargetPosition != toward.TargetPosition ||
+                restoredOutside.Material != Material.PlasticBrick ||
                 !FileManager.CreatableInstanceTypes().Contains(typeof(VectorForce))) {
                 throw new InvalidOperationException("VectorForce properties and references must survive scene round trips.");
             }

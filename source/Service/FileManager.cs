@@ -36,20 +36,40 @@ internal sealed class FileManager : InterService {
             var application = new Application { Name = "Application" };
             var pending = new PendingProperties();
             var ancestors = new HashSet<YamlNode>(ReferenceEqualityComparer.Instance);
-            ReadInstance(root, application, CFrame.Identity, pending, ancestors, Path.GetDirectoryName(sceneFile)!);
+            var errors = new List<string>();
+            ReadInstance(root, application, CFrame.Identity, pending, ancestors, Path.GetDirectoryName(sceneFile)!, sceneFile, errors);
 
             foreach (var (instance, property, value) in pending.Values) {
-                property.Apply(instance, value);
+                try {
+                    property.Apply(instance, value);
+                }
+                catch (YamlException ex) {
+                    errors.Add(FormatError(sceneFile, ex));
+                }
+                catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or InvalidDataException) {
+                    errors.Add(FormatError(sceneFile, value, ex.Message));
+                }
             }
             foreach (var (instance, world) in pending.Transforms) {
-                instance.WorldCFrame = world;
+                try {
+                    instance.WorldCFrame = world;
+                }
+                catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) {
+                    errors.Add($"'{sceneFile}': {ex.Message}");
+                }
             }
             foreach (var (owner, name, property, value) in pending.References) {
                 if (!IsNull(value)) {
-                    var (target, referencePath) = ResolveReference(application, name, value);
-                    property.Apply(owner, target, referencePath, value);
+                    try {
+                        var (target, referencePath) = ResolveReference(application, name, value);
+                        property.Apply(owner, target, referencePath, value);
+                    }
+                    catch (YamlException ex) {
+                        errors.Add(FormatError(sceneFile, ex));
+                    }
                 }
             }
+            if (errors.Count != 0) throw new InvalidDataException(string.Join(Environment.NewLine, errors));
             return application;
         }
         catch (YamlException ex) {
@@ -204,35 +224,62 @@ internal sealed class FileManager : InterService {
     private static void ReadInstance(
         YamlMappingNode node, Instance instance, CFrame parentWorld,
         PendingProperties pending,
-        HashSet<YamlNode> ancestors, string sceneDirectory) {
+        HashSet<YamlNode> ancestors, string sceneDirectory, string sceneFile, List<string> errors) {
         if (!ancestors.Add(node)) {
-            throw Error(node, "Children contains a recursive YAML alias.");
+            errors.Add(FormatError(sceneFile, node, "Children contains a recursive YAML alias."));
+            return;
         }
 
         var local = instance is Spatial spatial ? spatial.CFrame : CFrame.Identity;
         if (node.Children.TryGetValue("Properties", out var propertyNode) && !IsNull(propertyNode)) {
-            foreach (var (key, value) in ReadMapping(propertyNode, "Properties").Children) {
-                string name = ReadText(key, "Property name");
-                switch (PropertyRegistry.Find(instance.GetType(), name)) {
-                    case PropertyRegistry.ResourcePathProperty:
-                        try {
-                            ((Resource)instance).FilePath = ResolveFilePath(sceneDirectory, IsNull(value) ? "" : ReadText(value, name));
-                        }
-                        catch (ArgumentException ex) {
-                            throw Error(value, $"Invalid FilePath: {ex.Message}");
-                        }
-                        break;
-                    case PropertyRegistry.ValueProperty property:
-                        pending.Values.Add((instance, property, value));
-                        break;
-                    case PropertyRegistry.TransformProperty property:
-                        local = property.Read(local, value);
-                        break;
-                    case PropertyRegistry.ReferenceProperty property:
-                        pending.References.Add((instance, name, property, value));
-                        break;
-                    default:
-                        throw Error(value, $"Unknown property '{name}' on {instance.GetType().Name} '{instance.Name}'.");
+            YamlMappingNode? properties = null;
+            try {
+                properties = ReadMapping(propertyNode, "Properties");
+            }
+            catch (YamlException ex) {
+                errors.Add(FormatError(sceneFile, ex));
+            }
+            if (properties != null) {
+                foreach (var (key, value) in properties.Children) {
+                    string name;
+                    try {
+                        name = ReadText(key, "Property name");
+                    }
+                    catch (YamlException ex) {
+                        errors.Add(FormatError(sceneFile, ex));
+                        continue;
+                    }
+                    switch (PropertyRegistry.Find(instance.GetType(), name)) {
+                        case PropertyRegistry.ResourcePathProperty:
+                            try {
+                                ((Resource)instance).FilePath = ResolveFilePath(sceneDirectory, IsNull(value) ? "" : ReadText(value, name));
+                            }
+                            catch (YamlException ex) {
+                                errors.Add(FormatError(sceneFile, ex));
+                            }
+                            catch (ArgumentException ex) {
+                                errors.Add(FormatError(sceneFile, value, $"Invalid FilePath: {ex.Message}"));
+                            }
+                            break;
+                        case PropertyRegistry.ValueProperty property:
+                            pending.Values.Add((instance, property, value));
+                            break;
+                        case PropertyRegistry.TransformProperty property:
+                            try {
+                                local = property.Read(local, value);
+                            }
+                            catch (YamlException ex) {
+                                errors.Add(FormatError(sceneFile, ex));
+                            }
+                            break;
+                        case PropertyRegistry.ReferenceProperty property:
+                            pending.References.Add((instance, name, property, value));
+                            break;
+                        default:
+                            errors.Add(FormatError(sceneFile, value,
+                                $"Unknown property '{name}' on {instance.GetType().Name} '{instance.Name}'."));
+                            break;
+                    }
                 }
             }
         }
@@ -246,25 +293,50 @@ internal sealed class FileManager : InterService {
 
         if (node.Children.TryGetValue("Children", out var children) && !IsNull(children)) {
             if (children is not YamlSequenceNode sequence) {
-                throw Error(children, "Children must be a sequence.");
-            }
-            foreach (var item in sequence.Children) {
-                var childNode = ReadMapping(item, "Child");
-                var classNode = Required(childNode, "ClassName");
-                var className = ReadText(classNode, "ClassName");
-                var child = CreateInstance(className, classNode);
-                child.Name = childNode.Children.TryGetValue("Name", out var nameNode)
-                    ? ReadText(nameNode, "Name")
-                    : className;
-                if (instance.Children.ContainsKey(child.Name)) {
-                    throw Error(nameNode ?? item, $"Duplicate child name '{child.Name}' under '{instance.Name}'.");
+                errors.Add(FormatError(sceneFile, children, "Children must be a sequence."));
+            } else {
+                foreach (var item in sequence.Children) {
+                    YamlMappingNode childNode;
+                    Instance child;
+                    string childName;
+                    YamlNode? nameNode = null;
+                    try {
+                        childNode = ReadMapping(item, "Child");
+                        var classNode = Required(childNode, "ClassName");
+                        string className = ReadText(classNode, "ClassName");
+                        child = CreateInstance(className, classNode);
+                        if (childNode.Children.TryGetValue("Name", out nameNode)) childName = ReadText(nameNode, "Name");
+                        else childName = className;
+                    }
+                    catch (YamlException ex) {
+                        errors.Add(FormatError(sceneFile, ex));
+                        continue;
+                    }
+
+                    child.Name = childName;
+                    if (instance.Children.ContainsKey(child.Name)) {
+                        errors.Add(FormatError(sceneFile, nameNode ?? item,
+                            $"Duplicate child name '{child.Name}' under '{instance.Name}'."));
+                        continue;
+                    }
+                    try {
+                        ReadInstance(childNode, child, world, pending, ancestors, sceneDirectory, sceneFile, errors);
+                        child.Parent = instance;
+                    }
+                    catch (YamlException ex) {
+                        errors.Add(FormatError(sceneFile, ex));
+                    }
                 }
-                ReadInstance(childNode, child, world, pending, ancestors, sceneDirectory);
-                child.Parent = instance;
             }
         }
         ancestors.Remove(node);
     }
+
+    private static string FormatError(string path, YamlException error) =>
+        $"'{path}' (line {error.Start.Line}, column {error.Start.Column}): {error.Message}";
+
+    private static string FormatError(string path, YamlNode node, string message) =>
+        $"'{path}' (line {node.Start.Line}, column {node.Start.Column}): {message}";
 
     internal static Type[] CreatableInstanceTypes() => typeof(Instance).Assembly.GetTypes()
         .Where(type => !type.IsAbstract && typeof(Instance).IsAssignableFrom(type)
