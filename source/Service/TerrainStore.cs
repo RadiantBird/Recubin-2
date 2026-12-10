@@ -210,7 +210,7 @@ internal sealed class TerrainStore : IDisposable {
 
     private void Stage(VoxelCoord key, TerrainChunk chunk, int flags, bool populated) {
         // An empty generated chunk must remain an override so mined terrain does not reappear.
-        var dirty = new DirtyChunk(chunk, flags, true);
+        var dirty = new DirtyChunk(chunk, flags, populated);
         Remember(key, dirty.Chunk);
         dirtyChunks[key] = dirty;
     }
@@ -222,7 +222,8 @@ internal sealed class TerrainStore : IDisposable {
             """);
         Bind(command, key);
         command.Parameters.AddWithValue("$flags", dirty.Flags);
-        command.Parameters.AddWithValue("$data", Encode(dirty.Chunk));
+        object data = !dirty.Populated && chunkGenerator == null ? DBNull.Value : Encode(dirty.Chunk);
+        command.Parameters.AddWithValue("$data", data);
         using (TerrainProfile.Measure("chunk_temp_sql_write")) command.ExecuteNonQuery();
     }
 

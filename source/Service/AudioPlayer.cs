@@ -6,7 +6,9 @@ namespace Recubin;
 internal sealed class AudioPlayer : IDisposable {
     private enum DiagnosticStage { Mock, Init, Listener, Real }
 
-    private MaEngine engine;
+    // miniaudio retains pointers into ma_engine while its device thread is alive.
+    // Keep the native struct in the pinned object heap until EngineUninit returns.
+    private readonly MaEngine[] engine = GC.AllocateArray<MaEngine>(1, pinned: true);
     private readonly HashSet<Sound> active = new();
     private bool initialized;
     private readonly DiagnosticStage diagnosticStage = ReadDiagnosticStage();
@@ -24,7 +26,7 @@ internal sealed class AudioPlayer : IDisposable {
         if (mocked) return;
         Console.WriteLine("MiniAudio EngineInit: begin");
         MaEngineConfig config = MiniAudio.EngineConfigInit();
-        MaResult result = MiniAudio.EngineInit(in config, ref engine);
+        MaResult result = MiniAudio.EngineInit(in config, ref engine[0]);
         Console.WriteLine($"MiniAudio EngineInit: returned {result}");
         if (result != MaResult.Success) throw new InvalidOperationException($"Could not initialize audio: {result}.");
         initialized = true;
@@ -45,8 +47,8 @@ internal sealed class AudioPlayer : IDisposable {
         bool spatial = sound.TryGetWorldPosition(out Vector3 position);
         if (!spatial) flags |= (uint)MaSoundFlags.FlagNoSpatialization;
         MaResult result = OperatingSystem.IsWindows()
-            ? MiniAudio.SoundInitFromFileW(ref engine, sound.FilePath, flags, default, default, ref sound.Native)
-            : MiniAudio.SoundInitFromFile(ref engine, sound.FilePath, flags, default, default, ref sound.Native);
+            ? MiniAudio.SoundInitFromFileW(ref engine[0], sound.FilePath, flags, default, default, ref sound.Native)
+            : MiniAudio.SoundInitFromFile(ref engine[0], sound.FilePath, flags, default, default, ref sound.Native);
         if (result != MaResult.Success) throw new InvalidOperationException($"Could not load sound '{sound.FilePath}': {result}.");
         sound.Initialized = true;
         sound.Player = this;
@@ -72,8 +74,8 @@ internal sealed class AudioPlayer : IDisposable {
         if (camera != null) {
             Vector3 position = camera.WorldPosition / 20f;
             Vector3 direction = camera.Direction;
-            MiniAudio.EngineListenerSetPosition(ref engine, 0, position.X, position.Y, position.Z);
-            MiniAudio.EngineListenerSetDirection(ref engine, 0, direction.X, direction.Y, direction.Z);
+            MiniAudio.EngineListenerSetPosition(ref engine[0], 0, position.X, position.Y, position.Z);
+            MiniAudio.EngineListenerSetDirection(ref engine[0], 0, direction.X, direction.Y, direction.Z);
         }
         foreach (Sound sound in active.ToArray()) {
             if (!sound.Initialized || sound.Parent == null) {
@@ -100,7 +102,7 @@ internal sealed class AudioPlayer : IDisposable {
     public void Dispose() {
         foreach (Sound sound in active.ToArray()) Stop(sound);
         if (initialized) {
-            MiniAudio.EngineUninit(ref engine);
+            MiniAudio.EngineUninit(ref engine[0]);
             initialized = false;
         }
     }

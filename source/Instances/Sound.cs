@@ -7,7 +7,9 @@ namespace Recubin;
 public sealed class Sound : Resource {
     private float volume = 1;
     private bool looped;
-    internal MaSound Native;
+    // The native graph retains the ma_sound address until SoundUninit completes.
+    private readonly MaSound[] native = GC.AllocateArray<MaSound>(1, pinned: true);
+    internal ref MaSound Native => ref native[0];
     internal AudioPlayer? Player;
     internal bool Initialized;
 

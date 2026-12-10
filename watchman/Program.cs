@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 
 if (args is not ["--monitor", var pid, var start] || !Console.IsInputRedirected ||
     !int.TryParse(pid, NumberStyles.None, CultureInfo.InvariantCulture, out int processId) ||
@@ -24,7 +25,15 @@ try {
     catch (TimeoutException) {
         if (!engine.HasExited) {
             engine.Kill();
-            Console.Error.WriteLine("Watchman: the engine stopped responding for 7 seconds and was terminated.");
+            engine.WaitForExit();
+            const string message = "The engine stopped responding for 7 seconds. Watchman terminated it.";
+            Console.Error.WriteLine($"Watchman: {message}");
+            if (OperatingSystem.IsWindows()) {
+                Console.Error.Flush();
+                Console.Error.Close();
+                NativeDialog.ShowMessageBox(IntPtr.Zero, message, "Recubin 2 - Watchman",
+                    NativeDialog.Error | NativeDialog.TopMost);
+            }
         }
     }
     catch (IOException) when (engine.HasExited) {
@@ -42,4 +51,12 @@ catch (InvalidOperationException) {
 catch (Exception ex) {
     Console.Error.WriteLine($"Watchman: {ex.Message}");
     return 1;
+}
+
+internal static class NativeDialog {
+    internal const uint Error = 0x00000010;
+    internal const uint TopMost = 0x00040000;
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "MessageBoxW")]
+    internal static extern int ShowMessageBox(IntPtr owner, string text, string caption, uint type);
 }
