@@ -15,6 +15,7 @@ internal static class TerrainChecks {
             Storage(Path.Combine(directory.FullName,"storage.sterrain"));
             FrontierRollback(Path.Combine(directory.FullName,"frontier.sterrain"));
             DeferredChunks(Path.Combine(directory.FullName,"deferred.sterrain"));
+            ProceduralChunks(Path.Combine(directory.FullName,"procedural.sterrain"));
             MeshAndPhysics(Path.Combine(directory.FullName,"physics.sterrain"),render);
             if (render) SolidMiningReadback(Path.Combine(directory.FullName,"mining.sterrain"));
             foreach (Vector3? gravity in new Vector3?[]{null,new(1,-1,0),Vector3.Zero}) {
@@ -130,6 +131,79 @@ internal static class TerrainChecks {
         using var reopened = new TerrainStore(path);
         Require(reopened.Read(old).Cells[0].Amount == 0 && reopened.Read(fresh).Cells[0].Amount == 123,
             "save flushes resident deletions and values");
+    }
+
+    private static void ProceduralChunks(string path) {
+        TerrainStore.Create(path, 1, null);
+        var generator = new TestChunkGenerator(seed: 17, radius: 14);
+        var terrain = new SmoothTerrain { FilePath = path };
+        terrain.SetChunkGenerator(generator);
+        try {
+            Voxel first = terrain.GetVoxel(new(-14,0,0));
+            Require(first.Density > 0, "a missing chunk is generated from the provider");
+            var generated = generator.GenerateChunk(new(-1,0,0));
+            var regenerated = generator.GenerateChunk(new(-1,0,0));
+            Require(generated.Cells.SequenceEqual(regenerated.Cells), "chunk generation is deterministic");
+            Require(terrain.ExportChunkOverrides().Count == 0, "reading generated chunks does not persist them");
+            Require(terrain.GetVoxel(new(64,0,0)) == Voxel.Empty, "finite generator bounds return empty terrain");
+            Require(terrain.MeshCandidates(new VoxelBounds(new(-1,0,0),new(0,0,0)),true,false).Count > 0,
+                "generated chunks are mesh candidates");
+
+            terrain.Carve(new VoxelBounds(new(0,0,0),new(15,15,15)));
+            var changed = terrain.ExportChunkOverrides();
+            Require(changed.Any(chunk => chunk.ChunkCoordinate == default), "edited chunks can be exported");
+            terrain.Save();
+            terrain.DiscardChanges();
+
+            var reopened = new SmoothTerrain { FilePath = path };
+            reopened.SetChunkGenerator(generator);
+            try {
+                Require(reopened.GetVoxel(default).Density <= 0, "an empty override prevents mined terrain from regenerating");
+                Require(reopened.GetVoxel(new(-9,0,0)).Density > 0, "an unmodified chunk regenerates after reload");
+                var restored = reopened.ExportChunkOverrides();
+                Require(restored.Any(chunk => chunk.ChunkCoordinate == default && chunk.Data.Cells.ToArray().All(cell => cell.Density <= 0)),
+                    "empty chunk tombstones survive save and reload");
+            } finally {
+                reopened.DiscardChanges();
+            }
+        } finally {
+            terrain.DiscardChanges();
+        }
+    }
+
+    private sealed class TestChunkGenerator(int seed, int radius) : ITerrainChunkGenerator {
+        public VoxelBounds? CellBounds { get; } = new VoxelBounds(new(-32,-32,-32),new(32,32,32));
+
+        public IEnumerable<VoxelCoord> EnumerateCandidateChunks(VoxelBounds chunkBounds) {
+            for (int z = chunkBounds.Min.Z; z <= chunkBounds.Max.Z; z++)
+                for (int y = chunkBounds.Min.Y; y <= chunkBounds.Max.Y; y++)
+                    for (int x = chunkBounds.Min.X; x <= chunkBounds.Max.X; x++) {
+                        int minX = x * TerrainChunk.Size, minY = y * TerrainChunk.Size, minZ = z * TerrainChunk.Size;
+                        int dx = AxisDistance(0, minX, minX + TerrainChunk.Size - 1);
+                        int dy = AxisDistance(0, minY, minY + TerrainChunk.Size - 1);
+                        int dz = AxisDistance(0, minZ, minZ + TerrainChunk.Size - 1);
+                        if (dx*dx + dy*dy + dz*dz <= radius*radius) yield return new(x,y,z);
+                    }
+        }
+
+        public TerrainChunkData GenerateChunk(VoxelCoord chunkCoordinate) {
+            var data = new TerrainChunkData();
+            int startX = chunkCoordinate.X * TerrainChunk.Size;
+            int startY = chunkCoordinate.Y * TerrainChunk.Size;
+            int startZ = chunkCoordinate.Z * TerrainChunk.Size;
+            var color = new Color3(0.3f + (seed & 7) * 0.01f,0.35f,0.4f);
+            for (int z = 0; z < TerrainChunk.Size; z++)
+                for (int y = 0; y < TerrainChunk.Size; y++)
+                    for (int x = 0; x < TerrainChunk.Size; x++) {
+                        int px = startX + x, py = startY + y, pz = startZ + z;
+                        if (px*px + py*py + pz*pz <= radius*radius)
+                            data[x,y,z] = new(1,TerrainMaterial.Rock,color);
+                    }
+            return data;
+        }
+
+        private static int AxisDistance(int origin, int min, int max) =>
+            origin < min ? min - origin : origin > max ? origin - max : 0;
     }
 
     private static void Storage(string path) {

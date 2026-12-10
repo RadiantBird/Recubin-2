@@ -10,7 +10,7 @@ internal sealed class GuiLayout : IDisposable {
             point.X < Position.X + Size.X && point.Y < Position.Y + Size.Y;
     }
 
-    internal readonly record struct Item(GuiObject Object, Rect Bounds);
+    internal readonly record struct Item(GuiObject Object, Rect Bounds, Rect Clip);
 
     private readonly Instance root;
     private readonly List<Item> items = new();
@@ -38,7 +38,7 @@ internal sealed class GuiLayout : IDisposable {
         if (treeDirty || version != GuiObject.LayoutVersion || viewport != size) {
             items.Clear();
             traversalViewport = size;
-            Collect(root, new Rect(Vector2.Zero, size), false, true);
+            Collect(root, new Rect(Vector2.Zero, size), new Rect(Vector2.Zero, size), false, true);
             viewport = size;
             version = GuiObject.LayoutVersion;
             treeDirty = false;
@@ -46,19 +46,31 @@ internal sealed class GuiLayout : IDisposable {
         return items;
     }
 
-    private void Collect(Instance node, Rect parent, bool inScreen, bool visible) {
+    private void Collect(Instance node, Rect parent, Rect clip, bool inScreen, bool visible) {
         if (node is ScreenGui screen) {
             inScreen = true;
             visible = visible && screen.Enabled;
             parent = new Rect(Vector2.Zero, traversalViewport);
+            clip = parent;
         } else if (node is GuiObject gui && inScreen) {
             visible = visible && gui.Visible;
             var bounds = new Rect(parent.Position + parent.Size * gui.Position, parent.Size * gui.Size);
+            if (visible) items.Add(new Item(gui, bounds, clip));
             parent = bounds;
-            if (visible) items.Add(new Item(gui, bounds));
+            if (gui is ScrollingFrame scrolling) {
+                clip = Intersect(clip, bounds);
+                scrolling.SetCanvasPosition(scrolling.CanvasPosition, bounds.Size);
+                parent = new Rect(bounds.Position - scrolling.CanvasPosition, bounds.Size * scrolling.CanvasSize);
+            }
         }
         if (!visible) return;
-        foreach (var child in node.Children.Values) Collect(child, parent, inScreen, visible);
+        foreach (var child in node.Children.Values) Collect(child, parent, clip, inScreen, visible);
+    }
+
+    private static Rect Intersect(Rect a, Rect b) {
+        Vector2 min = Vector2.Max(a.Position, b.Position);
+        Vector2 max = Vector2.Min(a.Position + a.Size, b.Position + b.Size);
+        return new Rect(min, Vector2.Max(Vector2.Zero, max - min));
     }
 
     private Vector2 traversalViewport;

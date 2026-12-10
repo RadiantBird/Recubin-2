@@ -61,6 +61,52 @@ internal static class GuiChecks {
             Require(sourceClicks == 1, "Stopped Source does not receive clicks.");
         }
 
+        var scrolling = new ScrollingFrame {
+            Name = "Scroll", Parent = screen, Position = new(.1f, .1f), Size = new(.5f, .5f),
+            CanvasSize = new(2, 2), ScrollBarThickness = 20,
+            BackgroundColor = new Color3(.1f, .1f, .1f)
+        };
+        int scrolledClicks = 0;
+        var offscreen = new TextButton { Name = "Offscreen", Parent = scrolling, Position = new(.1f, .75f), Size = new(.5f, .1f), Text = "Click" };
+        offscreen.Clicked += () => scrolledClicks++;
+        int horizontalClicks = 0;
+        var horizontal = new TextButton { Name = "Horizontal", Parent = scrolling, Position = new(.65f, .1f), Size = new(.1f, .2f), Text = "Right" };
+        horizontal.Clicked += () => horizontalClicks++;
+        using (var scrollInput = new GuiInput(app)) {
+            Vector2 size = new(1000, 500);
+            var scrollItem = layout.GetItems(size).Single(item => ReferenceEquals(item.Object, offscreen));
+            Require(scrollItem.Clip.Position == new Vector2(100, 50) && scrollItem.Clip.Size == new Vector2(500, 250), "Scroll content inherits the viewport clip.");
+            scrollInput.PointerButton(true, new(200, 420), size);
+            scrollInput.PointerButton(false, new(200, 420), size);
+            Require(scrolledClicks == 0, "Content outside the viewport cannot receive clicks.");
+            for (int i = 0; i < 7; i++) scrollInput.Wheel(new(0, -1), new(200, 100), size);
+            Require(scrolling.CanvasPosition.Y == 250, "Mouse wheel scrolls and clamps the canvas.");
+            scrollInput.PointerButton(true, new(200, 190), size);
+            scrollInput.PointerButton(false, new(200, 190), size);
+            Require(scrolledClicks == 1, "Scrolled content becomes clickable inside the viewport.");
+            scrollInput.PointerButton(true, new(590, 290), size);
+            scrollInput.PointerMove(new(590, 290), size);
+            scrollInput.PointerButton(false, new(590, 290), size);
+            Require(scrolling.CanvasPosition.Y == 250, "Scrollbar thumb drag reaches the canvas end.");
+            scrollInput.PointerButton(true, new(650, 200), size);
+            scrollInput.PointerButton(false, new(650, 200), size);
+            Require(scrolledClicks == 1, "Content outside the viewport is not clickable.");
+            scrolling.CanvasPosition = Vector2.Zero;
+            for (int i = 0; i < 13; i++) scrollInput.Wheel(new(-1, 0), new(200, 100), size);
+            Require(scrolling.CanvasPosition.X == 500, "Horizontal wheel scrolls the canvas.");
+            scrollInput.PointerButton(true, new(260, 120), size);
+            scrollInput.PointerButton(false, new(260, 120), size);
+            Require(horizontalClicks == 1, "Horizontally scrolled content becomes clickable.");
+            scrollInput.PointerButton(true, new(500, 295), size);
+            scrollInput.PointerMove(new(579, 295), size);
+            scrollInput.PointerButton(false, new(579, 295), size);
+            Require(scrolling.CanvasPosition.X > 240, "Horizontal scrollbar drag moves the canvas.");
+        }
+        scrolling.Parent = screen;
+        scrolling.Name = "SavedScroll";
+        scrolling.CanvasSize = new Vector2(2, 3);
+        scrolling.CanvasPosition = new Vector2(15, 22);
+
         string directory = Directory.CreateTempSubdirectory("recubin-gui-").FullName;
         try {
             string path = Path.Combine(directory, "scene.rcbn");
@@ -72,7 +118,11 @@ internal static class GuiChecks {
             var loadedLabel = (TextLabel)loadedScreen.Children["Label"];
             Require(loadedFrame.Position == frame.Position && loadedFrame.Size == frame.Size && loadedLabel.Text == "Hello", "Properties and hierarchy survive saving.");
             Require(loadedFrame.Children["Button"] is TextButton, "Button survives loading.");
-            Require(FileManager.CreatableInstanceTypes().Contains(typeof(ScreenGui)) && FileManager.CreatableInstanceTypes().Contains(typeof(TextButton)), "Explorer can create GUI classes.");
+            var loadedScroll = (ScrollingFrame)loadedScreen.Children["SavedScroll"];
+            Require(loadedScroll.CanvasSize == new Vector2(2, 3) && loadedScroll.CanvasPosition == new Vector2(15, 22) && loadedScroll.ScrollBarThickness == 20,
+                "ScrollingFrame canvas settings survive saving and loading.");
+            Require(FileManager.CreatableInstanceTypes().Contains(typeof(ScreenGui)) && FileManager.CreatableInstanceTypes().Contains(typeof(TextButton)) &&
+                FileManager.CreatableInstanceTypes().Contains(typeof(ScrollingFrame)), "Explorer can create GUI classes.");
         } finally {
             Directory.Delete(directory, recursive: true);
         }
@@ -141,6 +191,29 @@ internal static class GuiChecks {
             Require(renderer.pollEvents(app.Input, input), "Renderer handles focus loss.");
             Require(clicks == 1, "SDL focus loss cancels GUI press.");
         }
+        panel.Parent = null;
+        var scroll = new ScrollingFrame {
+            Name = "ClipViewport", Parent = screen, Position = new(.25f, .25f), Size = new(.5f, .5f),
+            CanvasSize = new(2, 2), BackgroundTransparency = 1
+        };
+        _ = new Frame {
+            Name = "ClippedChild", Parent = scroll, Position = new(.4f, .1f), Size = new(.5f, .5f),
+            BackgroundColor = new Color3(0, 1, 0)
+        };
+        renderer.BeginReadback(160, 160);
+        (byte[] Pixels, int Width, int Height, bool Flip)? clipped = null;
+        for (int i = 0; i < 100 && clipped == null; i++) clipped = renderer.PollReadback();
+        Require(clipped != null, "Scrollable GUI frame readback completed.");
+        var clippedFrame = clipped ?? throw new InvalidOperationException("Scrollable GUI frame readback was empty.");
+        int visibleGreen = 0, leakedGreen = 0;
+        for (int y = 0; y < 160; y++) for (int x = 0; x < 160; x++) {
+            int index = (y * 160 + x) * 4;
+            bool greenPixel = clippedFrame.Pixels[index + 1] > 200 && clippedFrame.Pixels[index] < 40 && clippedFrame.Pixels[index + 2] < 40;
+            if (greenPixel && x >= 104 && x < 120 && y >= 56 && y < 120) visibleGreen++;
+            if (greenPixel && x >= 120) leakedGreen++;
+        }
+        Require(visibleGreen > 0, "Scrolled content renders inside the viewport.");
+        Require(leakedGreen == 0, "Scrolled content is clipped at the viewport edge.");
         Console.WriteLine("GUI render and SDL integration checks passed.");
     }
     private static void Require(bool condition, string message) {

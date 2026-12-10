@@ -1,0 +1,8 @@
+{
+  "profiles": {
+    "Recubin-2": {
+      "commandName": "Project",
+      "commandLineArgs": "\"C:/Users/Ryarta/Projects/CosmicTribe/source/PlanetPrototype.rcbn\""
+    }
+  }
+}

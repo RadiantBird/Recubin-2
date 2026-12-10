@@ -7,9 +7,11 @@ namespace Recubin;
 
 public sealed partial class SmoothTerrain : Resource {
     private TerrainStore? store;
+    private ITerrainChunkGenerator? chunkGenerator;
     private Vector3 origin;
     private Vector3? fluidGravity;
     private Vector3? fluidGravityCenter;
+    private float renderDistance = 100;
 
     public SmoothTerrain() => Name = nameof(SmoothTerrain);
 
@@ -53,12 +55,27 @@ public sealed partial class SmoothTerrain : Resource {
     }
 
     public float CellSize => Store.CellSize;
+    public float RenderDistance {
+        get => renderDistance;
+        set {
+            if (!float.IsFinite(value) || value <= 0) throw new ArgumentOutOfRangeException(nameof(value));
+            renderDistance = value;
+            ResetGeometry();
+        }
+    }
     public VoxelBounds? FluidBounds => Store.FluidBounds;
     public bool HasUnsavedChanges => Store.Dirty;
 
     private string AssignedPath => FilePath.Length != 0 ? FilePath :
         throw new InvalidOperationException("Assign a FilePath before accessing terrain data.");
-    private TerrainStore Store => store ??= new TerrainStore(AssignedPath);
+    private TerrainStore Store => store ??= new TerrainStore(AssignedPath, chunkGenerator, GenerateChunk);
+
+    /// <summary>Registers deterministic terrain generation before this terrain is first read.</summary>
+    public void SetChunkGenerator(ITerrainChunkGenerator? generator) {
+        if (store != null) throw new InvalidOperationException("Register the chunk generator before reading terrain data.");
+        chunkGenerator = generator;
+        ResetGeometry();
+    }
 
     public void CreateData(float cellSize = 1, VoxelBounds? fluidBounds = null) {
         string path = AssignedPath;
@@ -68,6 +85,46 @@ public sealed partial class SmoothTerrain : Resource {
     }
 
     public void Save() => Store.Save();
+
+    /// <summary>Returns persisted or pending full-chunk overrides, excluding generated base chunks.</summary>
+    public IReadOnlyList<TerrainChunkSnapshot> ExportChunkOverrides() {
+        var target = Store;
+        var result = new List<TerrainChunkSnapshot>();
+        foreach (var key in target.StoredChunkKeys()) {
+            var source = target.Read(key);
+            var data = new TerrainChunkData();
+            var cells = source.Cells;
+            for (int i = 0; i < TerrainChunk.CellCount; i++) {
+                VoxelCoord coordinate = TerrainChunk.CellAt(TerrainChunk.Start(key), i);
+                Voxel voxel = cells[i].Value;
+                data[coordinate.X - key.X * TerrainChunk.Size,
+                    coordinate.Y - key.Y * TerrainChunk.Size,
+                    coordinate.Z - key.Z * TerrainChunk.Size] = voxel;
+            }
+            result.Add(new(key, data));
+        }
+        return result;
+    }
+
+    /// <summary>Applies saved full-chunk overrides. Empty chunks are retained as mining tombstones.</summary>
+    public void ImportChunkOverrides(IEnumerable<TerrainChunkSnapshot> snapshots) {
+        ArgumentNullException.ThrowIfNull(snapshots);
+        TerrainChunkSnapshot[] values = snapshots.ToArray();
+        var target = Store;
+        target.AtomicEdit(() => {
+            foreach (var snapshot in values) {
+                if (snapshot.Data == null) throw new ArgumentException("A chunk snapshot must contain data.", nameof(snapshots));
+                var chunk = new TerrainChunk();
+                VoxelCoord start = TerrainChunk.Start(snapshot.ChunkCoordinate);
+                for (int i = 0; i < TerrainChunk.CellCount; i++) {
+                    VoxelCoord coordinate = TerrainChunk.CellAt(start, i);
+                    chunk.Cells[i] = ValidateCell(coordinate, snapshot.Data.Cells[i], target.FluidBounds);
+                }
+                target.Stage(snapshot.ChunkCoordinate, chunk);
+            }
+        });
+        ResetGeometry();
+    }
 
     public void DiscardChanges() {
         _ = AssignedPath;
@@ -91,6 +148,26 @@ public sealed partial class SmoothTerrain : Resource {
         ResetFluid();
         ResetGeometry();
     }
+
+    private TerrainChunk GenerateChunk(VoxelCoord key) {
+        if (chunkGenerator is not { } generator) return TerrainChunk.Empty;
+        VoxelCoord start = TerrainChunk.Start(key);
+        var chunkBounds = new VoxelBounds(start,
+            new(start.X + TerrainChunk.Size - 1, start.Y + TerrainChunk.Size - 1, start.Z + TerrainChunk.Size - 1));
+        if (generator.CellBounds is { } bounds && !Intersects(bounds, chunkBounds)) return TerrainChunk.Empty;
+        TerrainChunkData data = generator.GenerateChunk(key) ?? throw new InvalidDataException($"The terrain generator returned no data for {key}.");
+        var chunk = new TerrainChunk();
+        for (int i = 0; i < TerrainChunk.CellCount; i++) {
+            VoxelCoord coordinate = TerrainChunk.CellAt(start, i);
+            chunk.Cells[i] = ValidateCell(coordinate, data.Cells[i], Store.FluidBounds);
+        }
+        return chunk;
+    }
+
+    private static bool Intersects(VoxelBounds a, VoxelBounds b) =>
+        a.Min.X <= b.Max.X && a.Max.X >= b.Min.X &&
+        a.Min.Y <= b.Max.Y && a.Max.Y >= b.Min.Y &&
+        a.Min.Z <= b.Max.Z && a.Max.Z >= b.Min.Z;
 
     public Voxel GetVoxel(VoxelCoord coordinate) => ReadCell(coordinate).Value;
 

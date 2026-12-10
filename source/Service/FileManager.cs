@@ -353,6 +353,8 @@ internal sealed class FileManager : InterService {
         nameof(Planet) => new Planet(),
         nameof(Folder) => new Folder(),
         nameof(Resource) => new Resource(),
+        nameof(Sound) => new Sound(),
+        nameof(ScrollingFrame) => new ScrollingFrame(),
         nameof(SmoothTerrain) => new SmoothTerrain(),
         nameof(Source) => new Source(),
         nameof(Spatial) => new Spatial(),

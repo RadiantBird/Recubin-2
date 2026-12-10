@@ -14,6 +14,8 @@ internal sealed class TerrainStore : IDisposable {
     private sealed record DirtyChunk(TerrainChunk Chunk, int Flags, bool Populated);
     private readonly Dictionary<VoxelCoord, DirtyChunk> dirtyChunks = new();
     private readonly List<KeyValuePair<VoxelCoord, DirtyChunk>> dirtyBeforeTransaction = new(CacheLimit);
+    private Func<VoxelCoord, TerrainChunk>? generateChunk;
+    private ITerrainChunkGenerator? chunkGenerator;
     private SqliteTransaction? transaction;
     private long revision;
     internal float CellSize { get; }
@@ -69,7 +71,10 @@ internal sealed class TerrainStore : IDisposable {
         }
     }
 
-    internal TerrainStore(string path) {
+    internal TerrainStore(string path, ITerrainChunkGenerator? chunkGenerator = null,
+        Func<VoxelCoord, TerrainChunk>? generateChunk = null) {
+        this.chunkGenerator = chunkGenerator;
+        this.generateChunk = generateChunk;
         using var timing = TerrainProfile.Measure("terrain_store_open");
         connection = Open(path);
         try {
@@ -164,7 +169,7 @@ internal sealed class TerrainStore : IDisposable {
             }
             data = row.IsDBNull(1) ? null : (byte[])row.GetValue(1);
         }
-        var chunk = data == null ? TerrainChunk.Empty : Decode(data);
+        var chunk = data == null ? generateChunk?.Invoke(key) ?? TerrainChunk.Empty : Decode(data);
         Remember(key, chunk);
         return chunk;
     }
@@ -204,7 +209,8 @@ internal sealed class TerrainStore : IDisposable {
     }
 
     private void Stage(VoxelCoord key, TerrainChunk chunk, int flags, bool populated) {
-        var dirty = new DirtyChunk(populated ? chunk : TerrainChunk.Empty, flags, populated);
+        // An empty generated chunk must remain an override so mined terrain does not reappear.
+        var dirty = new DirtyChunk(chunk, flags, true);
         Remember(key, dirty.Chunk);
         dirtyChunks[key] = dirty;
     }
@@ -216,7 +222,7 @@ internal sealed class TerrainStore : IDisposable {
             """);
         Bind(command, key);
         command.Parameters.AddWithValue("$flags", dirty.Flags);
-        command.Parameters.AddWithValue("$data", dirty.Populated ? Encode(dirty.Chunk) : DBNull.Value);
+        command.Parameters.AddWithValue("$data", Encode(dirty.Chunk));
         using (TerrainProfile.Measure("chunk_temp_sql_write")) command.ExecuteNonQuery();
     }
 
@@ -244,7 +250,24 @@ internal sealed class TerrainStore : IDisposable {
         foreach (var (key, dirty) in dirtyChunks) {
             if ((dirty.Flags & flags) != 0 && bounds.Contains(key)) keys.Add(key);
         }
+        if (chunkGenerator is { } generator) {
+            foreach (var key in generator.EnumerateCandidateChunks(bounds)) {
+                if (!bounds.Contains(key) || keys.Contains(key)) continue;
+                var occupancy = Read(key).GetFluidOccupancy();
+                if (((flags & 1) != 0 && occupancy.Solid) || ((flags & 2) != 0 && occupancy.WetCells != 0)) keys.Add(key);
+            }
+        }
         return keys;
+    }
+
+    internal List<VoxelCoord> StoredChunkKeys() {
+        CheckRevision();
+        using var command = Command("SELECT x,y,z FROM chunks UNION SELECT x,y,z FROM edits");
+        using var rows = command.ExecuteReader();
+        var keys = new HashSet<VoxelCoord>();
+        while (rows.Read()) keys.Add(new(rows.GetInt32(0), rows.GetInt32(1), rows.GetInt32(2)));
+        foreach (var key in dirtyChunks.Keys) keys.Add(key);
+        return keys.OrderBy(key => key.Z).ThenBy(key => key.Y).ThenBy(key => key.X).ToList();
     }
 
     internal List<VoxelCoord> NextWetChunks(VoxelCoord after, int count) {

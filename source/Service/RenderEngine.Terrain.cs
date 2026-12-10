@@ -212,6 +212,13 @@ internal unsafe partial class RenderEngine {
 
     private bool ScheduleTerrainMesh(SmoothTerrain terrain, VoxelCoord key, bool fluid,
         TerrainView view, TerrainMeshVersion version, Vector3 down, TerrainMeshWorkPriority priority) {
+        if (!fluid && terrain.RenderDistance <= 1) {
+            TerrainMeshSource snapshot = TerrainMeshSource.Snapshot(terrain,key);
+            TerrainMesh mesh = TerrainMesher.Solid(snapshot,key);
+            if (Version(view,key,fluid:false) == version)
+                CacheMesh(view,new(key,false,version,Vector3.Zero),mesh);
+            return true;
+        }
         terrainMeshWorker ??= new TerrainMeshWorker();
         var identity = new TerrainMeshIdentity(terrain,key,fluid,version,down);
         if (view.FailedMeshes.Contains(identity)) return false;
@@ -270,7 +277,7 @@ internal unsafe partial class RenderEngine {
 
     private void PrepareTerrain(SmoothTerrain terrain, TerrainView view, Vector3 eye, Vector3 forward, Matrix4x4 viewProjection,
         ref int liquidBudget, long now, long deadline) {
-        Vector3 radius = new(100);
+        Vector3 radius = new(terrain.RenderDistance);
         VoxelBounds range = terrain.ChunkRange(eye-radius,eye+radius);
         bool rangeChanged = view.Range != range;
         if (view.SolidIndexDirty || rangeChanged) {

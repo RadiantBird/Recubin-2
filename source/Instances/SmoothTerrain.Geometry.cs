@@ -57,7 +57,9 @@ public sealed partial class SmoothTerrain {
 
     internal bool HasSolidMeshCandidate(VoxelCoord key) {
         for (int z = 0; z <= 1; z++) for (int y = 0; y <= 1; y++) for (int x = 0; x <= 1; x++) {
-            if (key.TryOffset(new(x,y,z),out var source) && Store.Read(source).GetFluidOccupancy().Solid) return true;
+            if (!key.TryOffset(new(x,y,z),out var source)) continue;
+            bool solid = Store.Read(source).GetFluidOccupancy().Solid;
+            if (solid) return true;
         }
         return false;
     }

@@ -5,6 +5,7 @@ namespace Recubin;
 public class Application : Service {
     internal SourceScheduler Scheduler { get; }
     internal ApplicationInput Input { get; } = new();
+    internal AudioPlayer? AudioPlayer { get; set; }
 
     public bool IsKeyDown(Key key) => Input.IsKeyDown(key);
     public bool IsMouseButtonDown(MouseButton button) => Input.IsMouseButtonDown(button);

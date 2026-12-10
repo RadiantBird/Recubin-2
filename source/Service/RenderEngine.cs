@@ -191,6 +191,14 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
                     SDL.GetWindowSize(window, out int logicalWidth, out int logicalHeight) && logicalWidth > 0 && logicalHeight > 0) {
                     guiInput.PointerButton(input.IsMouseButtonDown(MouseButton.Left), input.MousePosition,
                         new Vector2(logicalWidth, logicalHeight));
+                } else if (evt.Type == (uint)SDL.EventType.MouseMotion && evt.Motion.WindowID == windowId &&
+                    SDL.GetWindowSize(window, out logicalWidth, out logicalHeight) && logicalWidth > 0 && logicalHeight > 0) {
+                    guiInput.PointerMove(input.MousePosition, new Vector2(logicalWidth, logicalHeight));
+                } else if (evt.Type == (uint)SDL.EventType.MouseWheel && evt.Wheel.WindowID == windowId &&
+                    SDL.GetWindowSize(window, out logicalWidth, out logicalHeight) && logicalWidth > 0 && logicalHeight > 0) {
+                    Vector2 wheel = new(evt.Wheel.X, evt.Wheel.Y);
+                    if (evt.Wheel.Direction == SDL.MouseWheelDirection.Flipped) wheel = -wheel;
+                    guiInput.Wheel(wheel, input.MousePosition, new Vector2(logicalWidth, logicalHeight));
                 }
             }
         }

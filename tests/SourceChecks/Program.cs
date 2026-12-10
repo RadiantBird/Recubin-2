@@ -57,6 +57,10 @@ if (args is ["--gui"]) {
     GuiChecks.Run();
     return 0;
 }
+if (args is ["--audio-smoke"]) {
+    AudioChecks.Run();
+    return 0;
+}
 if (args is ["--watchman"]) {
     WatchmanChecks.Run();
     return 0;
@@ -75,6 +79,7 @@ try {
     Directory.SetCurrentDirectory(temporaryDirectory);
     Console.SetError(TextWriter.Synchronized(diagnostics));
     var fileManager = new FileManager();
+    SourceSqliteChecks.Run(temporaryDirectory);
     string invalidScene = Path.Combine(sampleDirectory, "InvalidMaterials.rcbn");
     File.WriteAllText(invalidScene, """
         recubin:

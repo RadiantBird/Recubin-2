@@ -75,14 +75,39 @@ internal unsafe partial class RenderEngine {
             var min = item.Bounds.Position;
             var max = min + item.Bounds.Size;
             if (max.X <= min.X || max.Y <= min.Y) continue;
+            draw.PushClipRect(item.Clip.Position, item.Clip.Position + item.Clip.Size, true);
             if (gui.BackgroundTransparency < 1) {
                 draw.AddRectFilled(min, max, GuiColor(gui.BackgroundColor, 1 - gui.BackgroundTransparency));
             }
             if (gui is GuiText text && !string.IsNullOrEmpty(text.Text)) {
-                draw.PushClipRect(min, max, true);
                 draw.AddText(ImGui.GetFont(), text.TextSize * height / 720f, min, GuiColor(text.TextColor), text.Text);
-                draw.PopClipRect();
             }
+            draw.PopClipRect();
+        }
+        foreach (var item in items) {
+            if (item.Object is not ScrollingFrame frame) continue;
+            var bounds = item.Bounds;
+            float thickness = frame.ScrollBarThickness;
+            draw.PushClipRect(item.Clip.Position, item.Clip.Position + item.Clip.Size, true);
+            if (frame.VerticalScrollEnabled && frame.CanvasSize.Y > 1 && thickness > 0) {
+                float track = MathF.Max(1, bounds.Size.Y - (frame.HorizontalScrollEnabled && frame.CanvasSize.X > 1 ? thickness : 0));
+                float thumb = MathF.Max(thickness, track / frame.CanvasSize.Y);
+                float y = bounds.Position.Y + (track - thumb) * frame.CanvasPosition.Y / MathF.Max(1, bounds.Size.Y * (frame.CanvasSize.Y - 1));
+                draw.AddRectFilled(new Vector2(bounds.Position.X + bounds.Size.X - thickness, bounds.Position.Y),
+                    new Vector2(bounds.Position.X + bounds.Size.X, bounds.Position.Y + track), GuiColor(new Color3(0.12f, 0.12f, 0.12f), .55f));
+                draw.AddRectFilled(new Vector2(bounds.Position.X + bounds.Size.X - thickness, y),
+                    new Vector2(bounds.Position.X + bounds.Size.X, y + thumb), GuiColor(new Color3(.72f, .72f, .72f), .95f));
+            }
+            if (frame.HorizontalScrollEnabled && frame.CanvasSize.X > 1 && thickness > 0) {
+                float track = MathF.Max(1, bounds.Size.X - (frame.VerticalScrollEnabled && frame.CanvasSize.Y > 1 ? thickness : 0));
+                float thumb = MathF.Max(thickness, track / frame.CanvasSize.X);
+                float x = bounds.Position.X + (track - thumb) * frame.CanvasPosition.X / MathF.Max(1, bounds.Size.X * (frame.CanvasSize.X - 1));
+                draw.AddRectFilled(new Vector2(bounds.Position.X, bounds.Position.Y + bounds.Size.Y - thickness),
+                    new Vector2(bounds.Position.X + track, bounds.Position.Y + bounds.Size.Y), GuiColor(new Color3(0.12f, 0.12f, 0.12f), .55f));
+                draw.AddRectFilled(new Vector2(x, bounds.Position.Y + bounds.Size.Y - thickness),
+                    new Vector2(x + thumb, bounds.Position.Y + bounds.Size.Y), GuiColor(new Color3(.72f, .72f, .72f), .95f));
+            }
+            draw.PopClipRect();
         }
         if (showFps) {
             Vector2 size = ImGui.CalcTextSize(fpsText);

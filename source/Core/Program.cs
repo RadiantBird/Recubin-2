@@ -23,6 +23,8 @@ internal static class Program {
             cancellationToken.ThrowIfCancellationRequested();
             using var heartbeat = new Heartbeat();
             heartbeat.Pulse();
+            using var audio = new AudioPlayer();
+            scene.AudioPlayer = audio;
             scene.Scheduler.UseSimulationTime();
             scene.Scheduler.Begin();
             try {
@@ -73,6 +75,7 @@ internal static class Program {
                         }
                         user.receiveContol(renderer.Window, physics, PhysicsEngine.StepDuration);
                         if (user.Camera != null) renderer.Camera = user.Camera;
+                        audio.Update(user.Camera);
                     }
 
                     now = clock.Elapsed.TotalSeconds;

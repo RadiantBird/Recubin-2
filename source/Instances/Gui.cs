@@ -48,6 +48,46 @@ public abstract class GuiObject : Instance {
 public class Frame : GuiObject {
 }
 
+/// <summary>A clipped GUI viewport whose children are positioned in a scrollable canvas.</summary>
+public sealed class ScrollingFrame : GuiObject {
+    private Vector2 canvasSize = Vector2.One;
+    private Vector2 canvasPosition;
+    private float scrollBarThickness = 12;
+    private bool horizontalScrollEnabled = true, verticalScrollEnabled = true;
+
+    public Vector2 CanvasSize {
+        get => canvasSize;
+        set {
+            if (!float.IsFinite(value.X) || !float.IsFinite(value.Y) || value.X < 1 || value.Y < 1)
+                throw new ArgumentException("CanvasSize must contain finite multipliers of at least one.");
+            if (canvasSize != value) { canvasSize = value; ClampCanvasPosition(); InvalidateLayout(); }
+        }
+    }
+    /// <summary>Scroll offset in screen pixels, clamped to the canvas extent.</summary>
+    public Vector2 CanvasPosition {
+        get => canvasPosition;
+        set {
+            if (!float.IsFinite(value.X) || !float.IsFinite(value.Y)) throw new ArgumentException("CanvasPosition must be finite.");
+            canvasPosition = Vector2.Max(Vector2.Zero, value);
+            InvalidateLayout();
+        }
+    }
+    public float ScrollBarThickness {
+        get => scrollBarThickness;
+        set { if (!float.IsFinite(value) || value < 0) throw new ArgumentOutOfRangeException(nameof(value)); scrollBarThickness = value; InvalidateLayout(); }
+    }
+    public bool HorizontalScrollEnabled { get => horizontalScrollEnabled; set { horizontalScrollEnabled = value; InvalidateLayout(); } }
+    public bool VerticalScrollEnabled { get => verticalScrollEnabled; set { verticalScrollEnabled = value; InvalidateLayout(); } }
+
+    internal void SetCanvasPosition(Vector2 value, Vector2 viewport) {
+        Vector2 max = new(horizontalScrollEnabled ? MathF.Max(0, viewport.X * (canvasSize.X - 1)) : 0,
+            verticalScrollEnabled ? MathF.Max(0, viewport.Y * (canvasSize.Y - 1)) : 0);
+        Vector2 next = Vector2.Clamp(value, Vector2.Zero, max);
+        if (canvasPosition != next) { canvasPosition = next; InvalidateLayout(); }
+    }
+    private void ClampCanvasPosition() => canvasPosition = Vector2.Max(Vector2.Zero, canvasPosition);
+}
+
 public abstract class GuiText : GuiObject {
     private float textSize = 24;
 

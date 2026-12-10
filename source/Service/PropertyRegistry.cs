@@ -17,6 +17,13 @@ internal static class PropertyRegistry {
 
     static PropertyRegistry() {
         RegisterValue<ScreenGui>(nameof(ScreenGui.Enabled), (x, v, n) => x.Enabled = ReadBool(v, n), x => Bool(x.Enabled));
+        RegisterValue<Sound>(nameof(Sound.Volume), (x, v, n) => x.Volume = ReadNumber(v, n), x => Number(x.Volume));
+        RegisterValue<Sound>(nameof(Sound.Looped), (x, v, n) => x.Looped = ReadBool(v, n), x => Bool(x.Looped));
+        RegisterValue<ScrollingFrame>(nameof(ScrollingFrame.CanvasSize), (x, v, n) => x.CanvasSize = ReadVector2(v, n), x => Components(x.CanvasSize.X, x.CanvasSize.Y));
+        RegisterValue<ScrollingFrame>(nameof(ScrollingFrame.CanvasPosition), (x, v, n) => x.CanvasPosition = ReadVector2(v, n), x => Components(x.CanvasPosition.X, x.CanvasPosition.Y));
+        RegisterValue<ScrollingFrame>(nameof(ScrollingFrame.ScrollBarThickness), (x, v, n) => x.ScrollBarThickness = ReadNumber(v, n), x => Number(x.ScrollBarThickness));
+        RegisterValue<ScrollingFrame>(nameof(ScrollingFrame.HorizontalScrollEnabled), (x, v, n) => x.HorizontalScrollEnabled = ReadBool(v, n), x => Bool(x.HorizontalScrollEnabled));
+        RegisterValue<ScrollingFrame>(nameof(ScrollingFrame.VerticalScrollEnabled), (x, v, n) => x.VerticalScrollEnabled = ReadBool(v, n), x => Bool(x.VerticalScrollEnabled));
         RegisterValue<GuiObject>(nameof(GuiObject.Position), (x, v, n) => x.Position = ReadVector2(v, n), x => Components(x.Position.X, x.Position.Y));
         RegisterValue<GuiObject>(nameof(GuiObject.Size), (x, v, n) => x.Size = ReadVector2(v, n), x => Components(x.Size.X, x.Size.Y));
         RegisterValue<GuiObject>(nameof(GuiObject.BackgroundColor), (x, v, n) => x.BackgroundColor = ReadColor(v, n), x => WriteColor(x.BackgroundColor));
@@ -29,6 +36,8 @@ internal static class PropertyRegistry {
         properties.Add((typeof(Resource), nameof(Resource.FilePath)), new ResourcePathProperty());
         RegisterValue<SmoothTerrain>(nameof(SmoothTerrain.Origin), (terrain,value,name) =>
             terrain.Origin = ReadVector(value,name), terrain => Vector(terrain.Origin));
+        RegisterValue<SmoothTerrain>(nameof(SmoothTerrain.RenderDistance), (terrain,value,name) =>
+            terrain.RenderDistance = ReadNumber(value,name), terrain => Number(terrain.RenderDistance));
         RegisterValue<SmoothTerrain>(nameof(SmoothTerrain.FluidGravity), (terrain,value,name) =>
             terrain.FluidGravity = IsNull(value) ? null : ReadVector(value,name),
             terrain => terrain.FluidGravity is { } gravity ? Vector(gravity) : new YamlScalarNode("null"));
