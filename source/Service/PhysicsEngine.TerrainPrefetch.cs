@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Diagnostics;
+using System.Numerics;
 using BepuPhysics.Collidables;
 using BepuUtilities.Memory;
 
@@ -34,12 +35,21 @@ internal partial class PhysicsEngine {
                 if (!ranges.SetEquals(state.PrefetchRanges)) {
                     state.PrefetchRanges = ranges;
                     state.PrefetchKeys.Clear();
-                    foreach (var range in ranges) state.PrefetchKeys.UnionWith(terrain.MeshCandidates(range,solid:true,fluid:false));
+                    var keys = new HashSet<VoxelCoord>();
+                    foreach (var range in ranges) keys.UnionWith(terrain.MeshCandidates(range,solid:true,fluid:false));
+                    var paths = new List<(Vector3 From,Vector3 Segment)>(bodies.Count);
+                    foreach (var entry in bodies.Values) {
+                        if (entry.Anchored) continue;
+                        var body = simulation.Bodies[entry.Body];
+                        Vector3 from = body.Pose.Position * StudsPerMeter;
+                        Vector3 to = from + body.Velocity.Linear * (StudsPerMeter * TerrainPrefetchSeconds) +
+                            workspace.Gravity * (TerrainPrefetchSeconds * TerrainPrefetchSeconds);
+                        paths.Add((from,to-from));
+                    }
+                    foreach (var key in keys) state.PrefetchKeys.Enqueue(key,PrefetchDistanceSquared(terrain,key,paths));
                 }
 
-                while (state.PrefetchKeys.Count != 0) {
-                    var key = state.PrefetchKeys.First();
-                    state.PrefetchKeys.Remove(key);
+                while (state.PrefetchKeys.TryDequeue(out var key,out _)) {
                     if (state.Statics.ContainsKey(key) || state.Inactive.ContainsKey(key)) continue;
                     var mesh = terrain.SolidMesh(key);
                     if (mesh.Indices.Length == 0) return true;
@@ -56,6 +66,18 @@ internal partial class PhysicsEngine {
             }
         }
         return false;
+    }
+
+    private static float PrefetchDistanceSquared(SmoothTerrain terrain, VoxelCoord key,
+        IReadOnlyList<(Vector3 From,Vector3 Segment)> paths) {
+        Vector3 center = terrain.ChunkOrigin(key) + new Vector3(terrain.CellSize * TerrainChunk.Size * 0.5f);
+        float nearest = float.PositiveInfinity;
+        foreach (var (from,segment) in paths) {
+            float lengthSquared = segment.LengthSquared();
+            float along = lengthSquared > 0 ? Math.Clamp(Vector3.Dot(center - from,segment) / lengthSquared,0,1) : 0;
+            nearest = Math.Min(nearest,Vector3.DistanceSquared(center,from + segment * along));
+        }
+        return nearest;
     }
 
     private static PrefetchedMesh BuildPrefetchedMesh(TerrainMesh source, float scale, BufferPool owner) {

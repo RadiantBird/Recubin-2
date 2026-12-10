@@ -10,30 +10,41 @@ internal readonly record struct TerrainMeshIdentity(SmoothTerrain Terrain, Voxel
     TerrainMeshVersion Version, Vector3 Down);
 internal readonly record struct TerrainMeshJobSlot(SmoothTerrain Terrain, VoxelCoord Key, bool Fluid);
 internal sealed record TerrainMeshBuildResult(TerrainMeshIdentity Identity, TerrainMesh? Mesh, Exception? Error);
+internal readonly record struct TerrainMeshWorkPriority(int Tier, float DistanceSquared);
 
 internal sealed class TerrainMeshWorker : IDisposable {
     private const int MaxOutstandingJobs = 8;
-    private readonly BlockingCollection<(TerrainMeshIdentity Identity, TerrainMeshSource Source)> jobs =
-        new(new ConcurrentQueue<(TerrainMeshIdentity, TerrainMeshSource)>(), MaxOutstandingJobs);
+    private sealed record Job(TerrainMeshIdentity Identity, TerrainMeshSource Source, long Sequence);
+    private readonly PriorityQueue<Job,(int Tier,float DistanceSquared,long Sequence)> jobs = new();
     private readonly ConcurrentQueue<TerrainMeshBuildResult> completed = new();
     private readonly HashSet<TerrainMeshJobSlot> outstanding = new();
     private readonly object gate = new();
     private readonly Task worker;
+    private long nextSequence;
+    private bool stopping;
 
     internal TerrainMeshWorker() {
         worker = Task.Factory.StartNew(Work, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
 
-    internal bool TryQueue(TerrainMeshIdentity identity, Func<TerrainMeshSource> snapshot) {
+    internal bool TryQueue(TerrainMeshIdentity identity, TerrainMeshWorkPriority priority,
+        Func<TerrainMeshSource> snapshot) {
         var slot = new TerrainMeshJobSlot(identity.Terrain,identity.Key,identity.Fluid);
         lock (gate) {
-            if (outstanding.Count >= MaxOutstandingJobs || !outstanding.Add(slot)) return false;
+            if (stopping || outstanding.Count >= MaxOutstandingJobs || !outstanding.Add(slot)) return false;
         }
         try {
             var source = snapshot();
-            if (jobs.TryAdd((identity, source))) return true;
-            lock (gate) outstanding.Remove(slot);
-            return false;
+            lock (gate) {
+                if (stopping) {
+                    outstanding.Remove(slot);
+                    return false;
+                }
+                long sequence = nextSequence++;
+                jobs.Enqueue(new(identity,source,sequence),(priority.Tier,priority.DistanceSquared,sequence));
+                Monitor.Pulse(gate);
+                return true;
+            }
         } catch {
             lock (gate) outstanding.Remove(slot);
             throw;
@@ -46,22 +57,41 @@ internal sealed class TerrainMeshWorker : IDisposable {
         return true;
     }
 
+    internal void Reprioritize(Func<TerrainMeshIdentity,TerrainMeshWorkPriority> getPriority) {
+        lock (gate) {
+            Job[] pending = jobs.UnorderedItems.Select(item => item.Element).ToArray();
+            jobs.Clear();
+            foreach (var job in pending) {
+                var priority = getPriority(job.Identity);
+                jobs.Enqueue(job,(priority.Tier,priority.DistanceSquared,job.Sequence));
+            }
+        }
+    }
+
     private void Work() {
-        foreach (var (identity, source) in jobs.GetConsumingEnumerable()) {
+        while (true) {
+            Job job;
+            lock (gate) {
+                while (jobs.Count == 0 && !stopping) Monitor.Wait(gate);
+                if (jobs.Count == 0) return;
+                job = jobs.Dequeue();
+            }
             try {
-                TerrainMesh mesh = identity.Fluid
-                    ? TerrainMesher.Fluid(source, identity.Key, identity.Down)
-                    : TerrainMesher.Solid(source, identity.Key);
-                completed.Enqueue(new(identity,mesh,null));
+                TerrainMesh mesh = job.Identity.Fluid
+                    ? TerrainMesher.Fluid(job.Source, job.Identity.Key, job.Identity.Down)
+                    : TerrainMesher.Solid(job.Source, job.Identity.Key);
+                completed.Enqueue(new(job.Identity,mesh,null));
             } catch (Exception error) {
-                completed.Enqueue(new(identity,null,error));
+                completed.Enqueue(new(job.Identity,null,error));
             }
         }
     }
 
     public void Dispose() {
-        jobs.CompleteAdding();
+        lock (gate) {
+            stopping = true;
+            Monitor.PulseAll(gate);
+        }
         worker.GetAwaiter().GetResult();
-        jobs.Dispose();
     }
 }

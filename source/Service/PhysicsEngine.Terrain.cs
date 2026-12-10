@@ -30,7 +30,7 @@ internal partial class PhysicsEngine {
         internal readonly HashSet<VoxelCoord> Invalid = new();
         internal HashSet<VoxelBounds> Interest = new();
         internal HashSet<VoxelBounds> PrefetchRanges = new();
-        internal readonly HashSet<VoxelCoord> PrefetchKeys = new();
+        internal readonly PriorityQueue<VoxelCoord,float> PrefetchKeys = new();
         internal bool Dirty = true;
         internal string? Error;
         internal required Action<VoxelCoord?> Changed;
