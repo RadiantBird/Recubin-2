@@ -25,6 +25,16 @@ public class Model : Spatial {
         return false;
     }
 
+    internal static bool TrySetPrimaryCubeWorldCFrame(BaseCube cube, CFrame worldCFrame) {
+        for (Instance? parent = cube.Parent; parent != null; parent = parent.Parent) {
+            if (parent is not Model model || model.primaryCube != cube) continue;
+            CFrame local = model.WorldCFrame.ToObjectSpace(cube.WorldCFrame);
+            model.WorldCFrame = worldCFrame * local.Inverse();
+            return true;
+        }
+        return false;
+    }
+
     internal void Recenter() {
         if (primaryCube != null && !IsDescendant(primaryCube)) primaryCube = null;
         Vector3 weightedPosition = Vector3.Zero;

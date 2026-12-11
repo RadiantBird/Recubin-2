@@ -16,7 +16,7 @@ internal class Humanoid : Instance {
         float angle = MathF.Atan2(sin, cos);
         if (MathF.Abs(angle) < 1e-5f) return;
         transform.Rotation = Quaternion.CreateFromAxisAngle(up, angle) * transform.Rotation;
-        root.WorldCFrame = transform;
+        SetCharacterRootCFrame(root, transform);
     }
 
     internal void Jump(PhysicsEngine physics, Cube root, Vector3 up) {
@@ -49,8 +49,12 @@ internal class Humanoid : Instance {
                 correction = Quaternion.Normalize(new Quaternion(Vector3.Cross(currentUp, targetUp), 1f + dot));
             }
             transform.Rotation = correction * transform.Rotation;
-            root.WorldCFrame = transform;
+            SetCharacterRootCFrame(root, transform);
         }
         physics.ConstrainAngularVelocity(root, targetUp);
+    }
+
+    private static void SetCharacterRootCFrame(Cube root, CFrame transform) {
+        if (!Model.TrySetPrimaryCubeWorldCFrame(root, transform)) root.WorldCFrame = transform;
     }
 }

@@ -191,13 +191,24 @@ internal partial class PhysicsEngine : Service, IDisposable {
             poses.Add((cube, entry, transform, depth));
         }
         foreach (var item in poses.OrderBy(item => item.Depth)) {
-            item.Cube.WorldCFrame = item.Transform;
+            if (item.Entry.Anchored && FollowsDynamicPrimaryCube(item.Cube)) continue;
+            if (!Model.TrySetPrimaryCubeWorldCFrame(item.Cube, item.Transform)) {
+                item.Cube.WorldCFrame = item.Transform;
+            }
         }
 
         foreach (var (cube, entry) in bodies) {
+            if (entry.Anchored && FollowsDynamicPrimaryCube(cube)) continue;
             entry.LastPosition = cube.WorldPosition;
             entry.LastRotation = cube.WorldCFrame.Rotation;
         }
+    }
+
+    private static bool FollowsDynamicPrimaryCube(BaseCube cube) {
+        for (Instance? parent = cube.Parent; parent != null; parent = parent.Parent) {
+            if (parent is Model model && model.PrimaryCube is { Anchored: false } primary && primary != cube) return true;
+        }
+        return false;
     }
 
     private void ApplyVectorForces(float deltaTime) {

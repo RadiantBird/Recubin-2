@@ -8,6 +8,8 @@ internal class User : Service {
     private const float MouseRadiansPerPixel = 0.0035f;
     private const float MinimumOrbitDistance = 3f;
     private const float MaximumOrbitDistance = 80f;
+    private const float HideCharacterDistance = 6f;
+    private readonly Dictionary<BaseCube, float> visibleCharacterTransparency = new();
     private Model? character;
     private Humanoid? humanoid;
     private int humanoidVersion = -1;
@@ -15,6 +17,7 @@ internal class User : Service {
         get => character;
         set {
             if (character == value) return;
+            SetCharacterHidden(false);
             character = value;
             humanoid = null;
             humanoidVersion = -1;
@@ -96,8 +99,27 @@ internal class User : Service {
     }
 
     internal void ResetCameraOrbit() {
+        SetCharacterHidden(false);
         orbitRoot = null;
         orbitCamera = null;
+    }
+
+    private void SetCharacterHidden(bool hidden) {
+        if (!hidden) {
+            foreach (var (cube, transparency) in visibleCharacterTransparency) cube.Transparency = transparency;
+            visibleCharacterTransparency.Clear();
+            return;
+        }
+        if (Character == null) return;
+
+        void Hide(Instance instance) {
+            if (instance is BaseCube cube) {
+                if (!visibleCharacterTransparency.ContainsKey(cube)) visibleCharacterTransparency.Add(cube, cube.Transparency);
+                if (cube.Transparency < 1f) cube.Transparency = 1f;
+            }
+            foreach (var child in instance.Children.Values) Hide(child);
+        }
+        Hide(Character);
     }
 
     internal (Cube Root, Vector3 Up)? UpdateCamera(Vector3 movement, Vector2 look,
@@ -155,6 +177,7 @@ internal class User : Service {
                 var candidate = Vector3.Transform(orbitOffset, Quaternion.CreateFromAxisAngle(right, pitch));
                 if (MathF.Abs(Vector3.Dot(Vector3.Normalize(candidate), up)) < 0.995f) orbitOffset = candidate;
             }
+            SetCharacterHidden(orbitOffset.Length() < HideCharacterDistance);
             Vector3 position = root.WorldPosition + orbitOffset;
             Matrix4x4.Invert(Matrix4x4.CreateLookAt(position, root.WorldPosition, up), out Matrix4x4 cameraWorld);
             camera.WorldCFrame = new CFrame(position, Quaternion.CreateFromRotationMatrix(cameraWorld));

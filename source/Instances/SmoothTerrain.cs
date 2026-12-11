@@ -91,19 +91,31 @@ public sealed partial class SmoothTerrain : Resource {
         var target = Store;
         var result = new List<TerrainChunkSnapshot>();
         foreach (var key in target.StoredChunkKeys()) {
-            var source = target.Read(key);
-            var data = new TerrainChunkData();
-            var cells = source.Cells;
-            for (int i = 0; i < TerrainChunk.CellCount; i++) {
-                VoxelCoord coordinate = TerrainChunk.CellAt(TerrainChunk.Start(key), i);
-                Voxel voxel = cells[i].Value;
-                data[coordinate.X - key.X * TerrainChunk.Size,
-                    coordinate.Y - key.Y * TerrainChunk.Size,
-                    coordinate.Z - key.Z * TerrainChunk.Size] = voxel;
-            }
-            result.Add(new(key, data));
+            result.Add(ExportChunkOverride(target, key));
         }
         return result;
+    }
+
+    /// <summary>Exports one full chunk override without enumerating or copying other chunks.</summary>
+    public TerrainChunkSnapshot ExportChunkOverride(VoxelCoord chunkCoordinate) => ExportChunkOverride(Store, chunkCoordinate);
+
+    /// <summary>Exports the full chunk containing a voxel without enumerating or copying other chunks.</summary>
+    public TerrainChunkSnapshot ExportChunkOverrideAt(VoxelCoord voxelCoordinate) =>
+        ExportChunkOverride(Store, TerrainChunk.Key(voxelCoordinate));
+
+    private static TerrainChunkSnapshot ExportChunkOverride(TerrainStore target, VoxelCoord key) {
+        var source = target.Read(key);
+        var data = new TerrainChunkData();
+        var cells = source.Cells;
+        VoxelCoord start = TerrainChunk.Start(key);
+        for (int i = 0; i < TerrainChunk.CellCount; i++) {
+            VoxelCoord coordinate = TerrainChunk.CellAt(start, i);
+            Voxel voxel = cells[i].Value;
+            data[coordinate.X - key.X * TerrainChunk.Size,
+                coordinate.Y - key.Y * TerrainChunk.Size,
+                coordinate.Z - key.Z * TerrainChunk.Size] = voxel;
+        }
+        return new(key, data);
     }
 
     /// <summary>Applies saved full-chunk overrides. Empty chunks are retained as mining tombstones.</summary>
