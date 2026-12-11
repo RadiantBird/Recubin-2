@@ -21,7 +21,7 @@ internal unsafe partial class RenderEngine {
     private readonly SceneLight[] activeLights = new SceneLight[MaxLights];
     private readonly Vector4[] lightData = new Vector4[MaxLights * 4];
     private readonly Matrix4x4[] shadowMatrices = new Matrix4x4[MaxShadowFaces];
-    private UniformHandle ambientUniform, lightsUniform, shadowMatricesUniform, shadowInfoUniform, shadowSampler;
+    private UniformHandle ambientUniform, lightsUniform, shadowMatricesUniform, shadowInfoUniform, shadowTexelUniform, shadowSampler;
     private ProgramHandle shadowProgram = new(ushort.MaxValue);
     private FrameBufferHandle shadowTarget = new(ushort.MaxValue);
     private TextureHandle shadowColor;
@@ -35,6 +35,7 @@ internal unsafe partial class RenderEngine {
         lightsUniform = Graphics.CreateUniform("u_lights", UniformType.Vec4, MaxLights * 4);
         shadowMatricesUniform = Graphics.CreateUniform("u_shadowMatrices", UniformType.Mat4, MaxShadowFaces);
         shadowInfoUniform = Graphics.CreateUniform("u_shadowInfo", UniformType.Vec4, 1);
+        shadowTexelUniform = Graphics.CreateUniform("u_shadowTexel", UniformType.Vec4, 1);
         shadowSampler = Graphics.CreateUniform("s_shadow", UniformType.Sampler, 1);
     }
 
@@ -50,6 +51,7 @@ internal unsafe partial class RenderEngine {
         Graphics.DestroyUniform(lightsUniform);
         Graphics.DestroyUniform(shadowMatricesUniform);
         Graphics.DestroyUniform(shadowInfoUniform);
+        Graphics.DestroyUniform(shadowTexelUniform);
         Graphics.DestroyUniform(shadowSampler);
     }
 
@@ -175,11 +177,15 @@ internal unsafe partial class RenderEngine {
     }
 
     private void BindLighting() {
+        Vector4 texel = shadowTarget.Valid
+            ? new(1f / (atlasColumns * shadowResolution), 1f / (atlasRows * shadowResolution), 0, 0)
+            : Vector4.Zero;
         fixed (Vector4* values = lightData, sceneAmbient = &ambient, info = &shadowInfo) {
             Graphics.SetUniform(ambientUniform, sceneAmbient, 1);
             Graphics.SetUniform(lightsUniform, values, MaxLights * 4);
             Graphics.SetUniform(shadowInfoUniform, info, 1);
         }
+        Graphics.SetUniform(shadowTexelUniform, &texel, 1);
         fixed (Matrix4x4* matrices = shadowMatrices) {
             Graphics.SetUniform(shadowMatricesUniform, matrices, MaxShadowFaces);
         }

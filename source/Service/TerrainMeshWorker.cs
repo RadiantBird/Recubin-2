@@ -31,7 +31,7 @@ internal sealed class TerrainMeshWorker : IDisposable {
         Func<TerrainMeshSource> snapshot) {
         var slot = new TerrainMeshJobSlot(identity.Terrain,identity.Key,identity.Fluid);
         lock (gate) {
-            if (stopping || outstanding.Count >= MaxOutstandingJobs || !outstanding.Add(slot)) return false;
+            if (stopping || (priority.Tier >= 0 && outstanding.Count >= MaxOutstandingJobs) || !outstanding.Add(slot)) return false;
         }
         try {
             var source = snapshot();
@@ -48,6 +48,21 @@ internal sealed class TerrainMeshWorker : IDisposable {
         } catch {
             lock (gate) outstanding.Remove(slot);
             throw;
+        }
+    }
+
+    internal void DiscardQueued(SmoothTerrain terrain, VoxelCoord key, bool solid, bool fluid) {
+        lock (gate) {
+            var pending = jobs.UnorderedItems.ToArray();
+            jobs.Clear();
+            foreach (var (job, priority) in pending) {
+                if (job.Identity.Terrain == terrain && job.Identity.Key == key &&
+                    (job.Identity.Fluid ? fluid : solid)) {
+                    outstanding.Remove(new(job.Identity.Terrain, job.Identity.Key, job.Identity.Fluid));
+                } else {
+                    jobs.Enqueue(job, priority);
+                }
+            }
         }
     }
 

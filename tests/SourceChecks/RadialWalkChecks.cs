@@ -36,7 +36,7 @@ internal static class RadialWalkChecks {
         }
 
         var camera = user.Camera ?? throw new InvalidOperationException("Missing character camera.");
-        if (user.UpdateCamera(Vector3.Zero, Vector2.Zero, dt) is not { } initialOrbit) {
+        if (user.UpdateCamera(Vector3.Zero, Vector2.Zero, Vector2.Zero, 0, dt) is not { } initialOrbit) {
             throw new InvalidOperationException("Could not initialize the character camera.");
         }
         float orbitPitch = Vector3.Dot(Vector3.Normalize(camera.WorldPosition - root.WorldPosition), initialOrbit.Up);
@@ -45,7 +45,7 @@ internal static class RadialWalkChecks {
         for (int i = 0; i < 1200; i++) {
             user.UpdateCharacter(physics);
             physics.Update(dt);
-            if (user.UpdateCamera(Vector3.Zero, Vector2.Zero, dt) is not { } orbit) {
+            if (user.UpdateCamera(Vector3.Zero, Vector2.Zero, Vector2.Zero, 0, dt) is not { } orbit) {
                 throw new InvalidOperationException("Lost the character camera.");
             }
             Vector3 characterUp = Vector3.Transform(Vector3.UnitY, root.WorldCFrame.Rotation);

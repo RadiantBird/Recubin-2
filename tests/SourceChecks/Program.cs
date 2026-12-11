@@ -41,6 +41,10 @@ if (args is ["--vector-force"]) {
     VectorForceChecks.Run();
     return 0;
 }
+if (args is ["--character-stop"]) {
+    CharacterStopChecks.Run();
+    return 0;
+}
 if (args is ["--radial-walk", var scenePath]) {
     RadialWalkChecks.Run(scenePath);
     return 0;

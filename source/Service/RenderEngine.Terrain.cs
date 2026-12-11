@@ -57,6 +57,7 @@ internal unsafe partial class RenderEngine {
         internal long Epoch;
         internal readonly Dictionary<VoxelCoord,ChunkMeshVersions> Generations = new();
         internal readonly HashSet<VoxelCoord> SolidCandidateUpdates = new(), FluidCandidateUpdates = new();
+        internal readonly HashSet<VoxelCoord> EditedSolid = new();
         internal CandidateScan? SolidScan, FluidScan;
         internal readonly Dictionary<TerrainMeshCacheKey,TerrainMesh> Meshes = new();
         internal readonly LinkedList<TerrainMeshCacheKey> MeshOrder = new();
@@ -118,6 +119,9 @@ internal unsafe partial class RenderEngine {
         var view = terrainViews[terrain];
         view.Error = null;
         if (key is { } coordinate) {
+            terrainMeshWorker?.DiscardQueued(terrain, coordinate, solid, fluid);
+            if (solid && view.Range is { } currentRange && currentRange.Contains(coordinate))
+                view.EditedSolid.Add(coordinate);
             var generations = view.Generations.GetValueOrDefault(coordinate);
             if (solid) generations = generations with { Solid = generations.Solid + 1 };
             if (fluid) generations = generations with { Fluid = generations.Fluid + 1 };
@@ -148,6 +152,7 @@ internal unsafe partial class RenderEngine {
             view.Epoch++;
             view.Generations.Clear();
             view.SolidCandidateUpdates.Clear();
+            view.EditedSolid.Clear();
             view.FluidCandidateUpdates.Clear();
             view.SolidKeys.Clear();
             view.FluidKeys.Clear();
@@ -292,6 +297,7 @@ internal unsafe partial class RenderEngine {
             view.FluidIndexDirty = false;
         }
         view.Range = range;
+        view.EditedSolid.RemoveWhere(key => !range.Contains(key));
         UpdateTerrainCandidates(terrain,view,liquidHalo,eye,forward,deadline);
 
         var selection = TerrainProfile.Measure("terrain_sort_cull");
@@ -326,6 +332,7 @@ internal unsafe partial class RenderEngine {
             .OrderBy(candidate => view.Buffers.GetValueOrDefault(candidate.Key) is { FluidReady: true } buffer
                 ? buffer.LastFluidUpload : long.MinValue);
         foreach (var candidate in liquidRequests) {
+            if (selected.Any(item => item.Visible && view.EditedSolid.Contains(item.Key))) break;
             var key = candidate.Key;
             var buffer = view.Buffers.GetValueOrDefault(key);
             TerrainMeshVersion version = Version(view,key,fluid:true);
@@ -359,7 +366,8 @@ internal unsafe partial class RenderEngine {
             if (replacement.HasValue) LiquidMeshRefreshCount++;
         }
         foreach (var candidate in selected
-            .OrderByDescending(candidate => candidate.Visible)
+            .OrderByDescending(candidate => view.EditedSolid.Contains(candidate.Key))
+            .ThenByDescending(candidate => candidate.Visible)
             .ThenBy(candidate => view.Buffers.GetValueOrDefault(candidate.Key)?.SolidDirtySince ?? long.MinValue)) {
             var key = candidate.Key;
             bool hasSolid = view.SolidKeys.Contains(key);
@@ -370,6 +378,7 @@ internal unsafe partial class RenderEngine {
             Matrix4x4 transform = Matrix4x4.CreateScale(scale)*Matrix4x4.CreateTranslation(candidate.Position);
             if (!hasSolid) {
                 if (buffer.SolidReady) Release(buffer,solid:true,fluid:false);
+                if (!view.SolidCandidateUpdates.Contains(key)) view.EditedSolid.Remove(key);
             } else {
                 TerrainMeshVersion version = Version(view,key,fluid:false);
                 var cacheKey = new TerrainMeshCacheKey(key,false,version,Vector3.Zero);
@@ -378,8 +387,10 @@ internal unsafe partial class RenderEngine {
                     if (Stopwatch.GetTimestamp() < deadline) {
                         TerrainMesh? mesh = CachedMesh(view,cacheKey);
                         if (mesh == null) {
-                            ScheduleTerrainMesh(terrain,key,fluid:false,view,version,Vector3.Zero,
-                                MeshPriority(candidate.Visible,candidate.Forward,fluid:false,candidate.Distance));
+                            var priority = view.EditedSolid.Contains(key)
+                                ? new TerrainMeshWorkPriority(-1,candidate.Distance)
+                                : MeshPriority(candidate.Visible,candidate.Forward,fluid:false,candidate.Distance);
+                            ScheduleTerrainMesh(terrain,key,fluid:false,view,version,Vector3.Zero,priority);
                         } else if (mesh.Indices.Length == 0 || budget > 0) {
                             if (mesh.Indices.Length != 0) budget--;
                             if (TryUploadTerrain(mesh,out var replacement)) {
@@ -388,6 +399,7 @@ internal unsafe partial class RenderEngine {
                                 buffer.SolidReady = true;
                                 buffer.SolidVersion = version;
                                 buffer.SolidDirtySince = null;
+                                view.EditedSolid.Remove(key);
                                 previous?.Release();
                             }
                         }
@@ -489,7 +501,7 @@ internal unsafe partial class RenderEngine {
         return new(tier,distanceSquared);
     }
 
-    private static TerrainMeshWorkPriority CurrentMeshPriority(TerrainMeshIdentity identity, Vector3 eye,
+    private TerrainMeshWorkPriority CurrentMeshPriority(TerrainMeshIdentity identity, Vector3 eye,
         Vector3 forward, Matrix4x4 viewProjection) {
         float scale = identity.Terrain.CellSize;
         float width = scale * TerrainChunk.Size;
@@ -499,6 +511,8 @@ internal unsafe partial class RenderEngine {
         float distance = offset.LengthSquared();
         float forwardDistance = distance > 0 ? Vector3.Dot(offset,forward) / MathF.Sqrt(distance) : 1;
         bool visible = InFrustum(position - new Vector3(scale * 0.5f),position + new Vector3(width),viewProjection);
+        if (!identity.Fluid && terrainViews.TryGetValue(identity.Terrain, out var view) &&
+            view.EditedSolid.Contains(identity.Key)) return new(-1,distance);
         return MeshPriority(visible,forwardDistance,identity.Fluid,distance);
     }
 

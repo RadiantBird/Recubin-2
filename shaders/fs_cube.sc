@@ -6,6 +6,7 @@ uniform vec4 u_ambient;
 uniform vec4 u_lights[32];
 uniform mat4 u_shadowMatrices[48];
 uniform vec4 u_shadowInfo;
+uniform vec4 u_shadowTexel;
 SAMPLER2D(s_shadow, 0);
 
 int pointFace(vec3 direction) {
@@ -30,7 +31,17 @@ float visibility(int face, vec3 world) {
     float ySign = u_shadowInfo.w < 0.0 ? 1.0 : -1.0;
     if (ySign > 0.0) row = u_shadowInfo.y - 1.0 - row;
     vec2 uv = (vec2(column, row) + vec2(ndc.x, ndc.y * ySign) * 0.5 + 0.5) / u_shadowInfo.xy;
-    return step(ndc.z - u_shadowInfo.z, texture2D(s_shadow, uv).r);
+    vec2 texel = u_shadowTexel.xy;
+    vec2 tileMin = vec2(column, row) / u_shadowInfo.xy + texel * 0.5;
+    vec2 tileMax = (vec2(column, row) + 1.0) / u_shadowInfo.xy - texel * 0.5;
+    float sum = 0.0;
+    for (int y = -1; y <= 1; ++y) {
+        for (int x = -1; x <= 1; ++x) {
+            vec2 sampleUv = clamp(uv + vec2(float(x), float(y)) * texel, tileMin, tileMax);
+            sum += step(ndc.z - u_shadowInfo.z, texture2D(s_shadow, sampleUv).r);
+        }
+    }
+    return sum / 9.0;
 }
 
 void main() {

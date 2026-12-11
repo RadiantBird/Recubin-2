@@ -17,6 +17,7 @@ internal partial class PhysicsEngine : Service, IDisposable {
     private readonly Dictionary<BaseCube, PhysicsBody> bodies = new();
     private readonly Dictionary<CollidableReference, BaseCube> collidables = new();
     private readonly List<VectorForce> vectorForces = new();
+    private readonly Dictionary<Cube, Vector3> groundedBrakes = new();
 
     private sealed class PhysicsBody {
         public TypedIndex Shape;
@@ -175,7 +176,22 @@ internal partial class PhysicsEngine : Service, IDisposable {
         }
         ApplyVectorForces(deltaTime);
         UpdateTerrain(deltaTime);
+        var heldPositions = new List<(BodyHandle Handle, Vector3 Position, Vector3 Up)>();
+        foreach (var (cube, up) in groundedBrakes) {
+            if (!bodies.TryGetValue(cube, out var entry) || entry.Anchored || !HasGroundSupport(cube, up)) continue;
+            var body = simulation.Bodies[entry.Body];
+            if (Vector3.Dot(body.Velocity.Linear, up) > 0.4f) continue;
+            body.Velocity.Linear = up * Vector3.Dot(body.Velocity.Linear, up);
+            heldPositions.Add((entry.Body, body.Pose.Position, up));
+        }
+        groundedBrakes.Clear();
         using (TerrainProfile.Measure("physics_simulation")) simulation.Timestep(deltaTime);
+        foreach (var (handle, position, up) in heldPositions) {
+            var body = simulation.Bodies[handle];
+            Vector3 displacement = body.Pose.Position - position;
+            body.Pose.Position = position + up * Vector3.Dot(displacement, up);
+            body.Velocity.Linear = up * Vector3.Dot(body.Velocity.Linear, up);
+        }
         var poses = new List<(BaseCube Cube, PhysicsBody Entry, CFrame Transform, int Depth)>();
         foreach (var (cube, entry) in bodies) {
             CFrame transform;
@@ -228,6 +244,7 @@ internal partial class PhysicsEngine : Service, IDisposable {
     }
 
     internal void JumpCharacter(Cube cube, Vector3 up) {
+        groundedBrakes.Remove(cube);
         if (!bodies.TryGetValue(cube, out var entry) || entry.Anchored) return;
         var body = simulation.Bodies[entry.Body];
         if (Vector3.Dot(body.Velocity.Linear, up) > 0.08f || !HasGroundSupport(cube, up)) return;
@@ -238,18 +255,23 @@ internal partial class PhysicsEngine : Service, IDisposable {
     }
 
     internal void BrakeCharacterOnGround(Cube cube, Vector3 up) {
+        groundedBrakes.Remove(cube);
         if (!bodies.TryGetValue(cube, out var entry) || entry.Anchored) return;
         var body = simulation.Bodies[entry.Body];
         Vector3 velocity = body.Velocity.Linear;
         float vertical = Vector3.Dot(velocity, up);
-        Vector3 horizontal = velocity - up * vertical;
-        if (horizontal.LengthSquared() < 1e-8f || vertical > 0.08f || !HasGroundSupport(cube, up)) return;
+        if (vertical > 0.4f) return;
+        if (!HasGroundSupport(cube, up)) {
+            body.Awake = true;
+            return;
+        }
         body.Velocity.Linear = up * vertical;
+        groundedBrakes[cube] = up;
     }
 
     private bool HasGroundSupport(Cube cube, Vector3 up) {
         var options = new RaycastParams { Exclude = [cube.Parent ?? cube], IgnoreLiquids = true, IgnoreNonCollidable = true };
-        Vector3 feet = cube.WorldPosition - up * (cube.Size.Y * 0.5f - 0.35f);
+        Vector3 feet = cube.WorldPosition - up * (cube.Size.Y * 0.5f - 0.5f);
         if (Supported(feet)) return true;
         var rotation = cube.WorldCFrame.Rotation;
         for (int x = -1; x <= 1; x += 2)
@@ -258,11 +280,12 @@ internal partial class PhysicsEngine : Service, IDisposable {
                     return true;
         return false;
 
-        bool Supported(Vector3 origin) => workspace.Raycast(origin, -up * 0.62f, options) is { } ground &&
+        bool Supported(Vector3 origin) => workspace.Raycast(origin, -up * 1.0f, options) is { } ground &&
             Vector3.Dot(ground.Normal, up) >= 0.5f;
     }
 
     internal void MoveCharacter(Cube cube, Vector3 direction, Vector3 up, float deltaTime) {
+        groundedBrakes.Remove(cube);
         if (!bodies.TryGetValue(cube, out var entry) || entry.Anchored) return;
         var body = simulation.Bodies[entry.Body];
         Vector3 velocity = body.Velocity.Linear;
