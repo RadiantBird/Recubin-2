@@ -5,5 +5,6 @@ public enum Material {
     PlasticBrick,
     Wood,
     Rock,
-    Metal
+    Metal,
+    Rubber
 }

@@ -31,6 +31,7 @@ public partial class Workspace {
         }
 
         void TestCube(BaseCube cube) {
+            if (@params?.IgnoreNonCollidable == true && !cube.CanCollide) return;
             Vector3 size = cube.Size;
             if (!IsFinite(size) || size.X == 0 || size.Y == 0 || size.Z == 0) return;
             CFrame frame = cube.WorldCFrame;

@@ -86,15 +86,19 @@ internal class User : Service {
 
         var (root, up) = orbit;
         humanoid.FaceCamera(root, camera.Direction);
-        if (!focused) return;
         if (jumpPressed) humanoid.Jump(physics, root, up);
         Vector3 characterUp = Vector3.Transform(Vector3.UnitY, root.WorldCFrame.Rotation);
+        if (movement.X == 0 && movement.Z == 0 && !jumpPressed) {
+            physics.BrakeCharacterOnGround(root, characterUp);
+        }
         Vector3 forward = camera.Direction - characterUp * Vector3.Dot(camera.Direction, characterUp);
         if (forward.LengthSquared() > 1e-8f) {
             forward = Vector3.Normalize(forward);
             Vector3 rightDirection = Vector3.Cross(forward, characterUp);
             Vector3 characterMovement = forward * -movement.Z + rightDirection * movement.X;
-            if (characterMovement != Vector3.Zero) humanoid.Move(physics, root, Vector3.Normalize(characterMovement), characterUp, delta);
+            if (characterMovement != Vector3.Zero) {
+                humanoid.Move(physics, root, Vector3.Normalize(characterMovement), characterUp, delta);
+            }
         }
     }
 

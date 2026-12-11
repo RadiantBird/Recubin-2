@@ -230,10 +230,36 @@ internal partial class PhysicsEngine : Service, IDisposable {
     internal void JumpCharacter(Cube cube, Vector3 up) {
         if (!bodies.TryGetValue(cube, out var entry) || entry.Anchored) return;
         var body = simulation.Bodies[entry.Body];
+        if (Vector3.Dot(body.Velocity.Linear, up) > 0.08f || !HasGroundSupport(cube, up)) return;
         body.Awake = true;
-        Vector3 impulse = up * (45f / StudsPerMeter * cube.Mass);
+        Vector3 impulse = up * (15f / StudsPerMeter * cube.Mass);
         body.ApplyLinearImpulse(impulse);
         TerrainProfile.Record("jump");
+    }
+
+    internal void BrakeCharacterOnGround(Cube cube, Vector3 up) {
+        if (!bodies.TryGetValue(cube, out var entry) || entry.Anchored) return;
+        var body = simulation.Bodies[entry.Body];
+        Vector3 velocity = body.Velocity.Linear;
+        float vertical = Vector3.Dot(velocity, up);
+        Vector3 horizontal = velocity - up * vertical;
+        if (horizontal.LengthSquared() < 1e-8f || vertical > 0.08f || !HasGroundSupport(cube, up)) return;
+        body.Velocity.Linear = up * vertical;
+    }
+
+    private bool HasGroundSupport(Cube cube, Vector3 up) {
+        var options = new RaycastParams { Exclude = [cube.Parent ?? cube], IgnoreLiquids = true, IgnoreNonCollidable = true };
+        Vector3 feet = cube.WorldPosition - up * (cube.Size.Y * 0.5f - 0.35f);
+        if (Supported(feet)) return true;
+        var rotation = cube.WorldCFrame.Rotation;
+        for (int x = -1; x <= 1; x += 2)
+            for (int z = -1; z <= 1; z += 2)
+                if (Supported(feet + Vector3.Transform(new(x * cube.Size.X * 0.42f, 0, z * cube.Size.Z * 0.42f), rotation)))
+                    return true;
+        return false;
+
+        bool Supported(Vector3 origin) => workspace.Raycast(origin, -up * 0.62f, options) is { } ground &&
+            Vector3.Dot(ground.Normal, up) >= 0.5f;
     }
 
     internal void MoveCharacter(Cube cube, Vector3 direction, Vector3 up, float deltaTime) {

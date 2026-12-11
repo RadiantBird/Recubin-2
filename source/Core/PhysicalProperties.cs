@@ -10,6 +10,7 @@ internal readonly record struct PhysicalProperties(
         Material.Wood => new(0.0625f, 0.55f, DefaultSpringSettings, 2f),
         Material.Rock => new(0.3375f, 0.75f, DefaultSpringSettings, 2f),
         Material.Metal => new(0.98125f, 0.40f, DefaultSpringSettings, 2f),
+        Material.Rubber => new(0.13125f, 1.25f, DefaultSpringSettings, 2f),
         _ => throw new ArgumentOutOfRangeException(nameof(material))
     };
 
