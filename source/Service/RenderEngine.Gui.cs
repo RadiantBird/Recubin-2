@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Numerics;
 using Bgfx.Net;
 using ImGuiNET;
@@ -112,9 +113,22 @@ internal unsafe partial class RenderEngine {
         if (showFps) {
             Vector2 size = ImGui.CalcTextSize(fpsText);
             Vector2 padding = new(9,5);
+            string? coordinates = null;
+            if (user?.Root is { } root && user.GravityCenter is { } center) {
+                Vector3 global = root.WorldPosition;
+                Vector3 local = global - center;
+                coordinates = string.Create(CultureInfo.InvariantCulture,
+                    $"Global  X {global.X:F2}  Y {global.Y:F2}  Z {global.Z:F2}\nLocal   X {local.X:F2}  Y {local.Y:F2}  Z {local.Z:F2}");
+            }
+            Vector2 coordinatesSize = coordinates == null ? Vector2.Zero : ImGui.CalcTextSize(coordinates);
+            float coordinatesOffset = size.Y + 4;
+            float heightWithCoordinates = coordinates == null ? size.Y : coordinatesOffset + coordinatesSize.Y;
+            size = new Vector2(MathF.Max(size.X, coordinatesSize.X), heightWithCoordinates);
             Vector2 topLeft = new(MathF.Max(0,width-size.X-2*padding.X-10),10);
             draw.AddRectFilled(topLeft,topLeft+size+2*padding,0xd8201820,4);
             draw.AddText(topLeft+padding,lowFps ? 0xff96b5ff : 0xfff3f3f3,fpsText);
+            if (coordinates != null)
+                draw.AddText(topLeft+padding+new Vector2(0,coordinatesOffset),0xfff3f3f3,coordinates);
         }
         ImGui.Render();
         var data = ImGui.GetDrawData();

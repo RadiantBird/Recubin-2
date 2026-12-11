@@ -1,3 +1,3 @@
 namespace Recubin;
 
-internal enum CameraMode { Character, Free, Programmable }
+public enum CameraMode { Character, Free, Programmable }

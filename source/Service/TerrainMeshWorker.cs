@@ -94,7 +94,7 @@ internal sealed class TerrainMeshWorker : IDisposable {
             try {
                 TerrainMesh mesh = job.Identity.Fluid
                     ? TerrainMesher.Fluid(job.Source, job.Identity.Key, job.Identity.Down)
-                    : TerrainMesher.Solid(job.Source, job.Identity.Key);
+                    : TerrainMesher.Solid(job.Source, job.Identity.Key, collectEmission: true);
                 completed.Enqueue(new(job.Identity,mesh,null));
             } catch (Exception error) {
                 completed.Enqueue(new(job.Identity,null,error));

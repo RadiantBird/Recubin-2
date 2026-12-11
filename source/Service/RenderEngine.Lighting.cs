@@ -7,6 +7,7 @@ namespace Recubin;
 internal unsafe partial class RenderEngine {
     private const ushort SceneView = 48;
     private const int MaxLights = 8;
+    internal const int MaxNeonLights = 8;
     private const int MaxShadowFaces = MaxLights * 6;
     private const float ShadowNear = 0.1f;
     private static readonly Lighting DefaultLighting = new();
@@ -20,8 +21,11 @@ internal unsafe partial class RenderEngine {
     private readonly record struct SceneLight(Vector3 Position, Vector3 Direction, LightSource Source, float Range, float Cone, int Kind);
     private readonly SceneLight[] activeLights = new SceneLight[MaxLights];
     private readonly Vector4[] lightData = new Vector4[MaxLights * 4];
+    private readonly Vector4[] neonLightData = new Vector4[MaxNeonLights * 2];
+    internal int NeonLightCount { get; private set; }
     private readonly Matrix4x4[] shadowMatrices = new Matrix4x4[MaxShadowFaces];
     private UniformHandle ambientUniform, lightsUniform, shadowMatricesUniform, shadowInfoUniform, shadowTexelUniform, shadowSampler;
+    private UniformHandle neonLightsUniform, neonInfoUniform, emissionUniform;
     private ProgramHandle shadowProgram = new(ushort.MaxValue);
     private FrameBufferHandle shadowTarget = new(ushort.MaxValue);
     private TextureHandle shadowColor;
@@ -33,6 +37,9 @@ internal unsafe partial class RenderEngine {
         if (!shadowProgram.Valid) throw new InvalidOperationException("Could not create the shadow shader program.");
         ambientUniform = Graphics.CreateUniform("u_ambient", UniformType.Vec4, 1);
         lightsUniform = Graphics.CreateUniform("u_lights", UniformType.Vec4, MaxLights * 4);
+        neonLightsUniform = Graphics.CreateUniform("u_neonLights", UniformType.Vec4, MaxNeonLights * 2);
+        neonInfoUniform = Graphics.CreateUniform("u_neonInfo", UniformType.Vec4, 1);
+        emissionUniform = Graphics.CreateUniform("u_emission", UniformType.Vec4, 1);
         shadowMatricesUniform = Graphics.CreateUniform("u_shadowMatrices", UniformType.Mat4, MaxShadowFaces);
         shadowInfoUniform = Graphics.CreateUniform("u_shadowInfo", UniformType.Vec4, 1);
         shadowTexelUniform = Graphics.CreateUniform("u_shadowTexel", UniformType.Vec4, 1);
@@ -49,6 +56,9 @@ internal unsafe partial class RenderEngine {
         shadowProgram = new(ushort.MaxValue);
         Graphics.DestroyUniform(ambientUniform);
         Graphics.DestroyUniform(lightsUniform);
+        Graphics.DestroyUniform(neonLightsUniform);
+        Graphics.DestroyUniform(neonInfoUniform);
+        Graphics.DestroyUniform(emissionUniform);
         Graphics.DestroyUniform(shadowMatricesUniform);
         Graphics.DestroyUniform(shadowInfoUniform);
         Graphics.DestroyUniform(shadowTexelUniform);
@@ -56,6 +66,7 @@ internal unsafe partial class RenderEngine {
     }
 
     private void PrepareLighting() {
+        PrepareNeonLights();
         Lighting settings = lighting ?? DefaultLighting;
         int count = 0;
         int faceCount = 0;
@@ -125,6 +136,59 @@ internal unsafe partial class RenderEngine {
         }
     }
 
+    private void PrepareNeonLights() {
+        NeonLightCount = 0;
+        var viewProjection = Camera.View * Camera.Projection;
+        var eye = Camera.WorldPosition;
+        Span<float> scores = stackalloc float[MaxNeonLights];
+        foreach (var draw in shadowTerrain) {
+            float scale = draw.Transform.M11;
+            foreach (var emitter in draw.Mesh.Emitters) {
+                // Move the representative point slightly into the empty space so it can light coplanar receivers.
+                Vector3 position = Vector3.Transform(emitter.Center + emitter.Normal * 0.5f, draw.Transform);
+                Consider(position, emitter.Color, emitter.Area * scale * scale, 1f, scores);
+            }
+        }
+        foreach (var cube in cubes) {
+            if (cube.Material != Material.Neon || cube.Transparency >= 1f) continue;
+            Vector3 size = Vector3.Abs(cube.Size);
+            float area = 2f * (size.X * size.Y + size.Y * size.Z + size.Z * size.X);
+            var color = cube.Color;
+            Consider(cube.WorldPosition, new(color.R, color.G, color.B), area, 1f - cube.Transparency, scores);
+        }
+
+        void Consider(Vector3 position, Vector3 color, float area, float opacity, Span<float> ranking) {
+            if (!float.IsFinite(area) || area <= 0 || !float.IsFinite(opacity)) return;
+            float size = MathF.Pow(area / 6f, 0.25f);
+            float range = Math.Clamp(10f * size, 4f, 20f);
+            float brightness = Math.Clamp(size, 0.35f, 2f) * opacity;
+            float distanceSquared = Vector3.DistanceSquared(position, eye);
+            float luminance = Vector3.Dot(color, new(0.2126f, 0.7152f, 0.0722f));
+            float score = luminance * brightness / (1f + distanceSquared / (range * range));
+            if (!float.IsFinite(score) || score <= 0 ||
+                (NeonLightCount == MaxNeonLights && score <= ranking[^1])) return;
+            var bounds = new Vector3(range);
+            if (!InFrustum(position - bounds, position + bounds, viewProjection)) return;
+
+            int index = Math.Min(NeonLightCount, MaxNeonLights - 1);
+            while (index > 0 && score > ranking[index - 1]) {
+                ranking[index] = ranking[index - 1];
+                neonLightData[index * 2] = neonLightData[index * 2 - 2];
+                neonLightData[index * 2 + 1] = neonLightData[index * 2 - 1];
+                index--;
+            }
+            ranking[index] = score;
+            neonLightData[index * 2] = new(position, range);
+            neonLightData[index * 2 + 1] = new(color, brightness);
+            NeonLightCount = Math.Min(NeonLightCount + 1, MaxNeonLights);
+        }
+    }
+
+    private void BindEmission(float strength) {
+        var value = new Vector4(strength, 0, 0, 0);
+        Graphics.SetUniform(emissionUniform, &value, 1);
+    }
+
     private void EnsureShadowTarget(int faces, int requestedResolution) {
         int columns = (int)Math.Ceiling(Math.Sqrt(faces));
         int rows = (faces + columns - 1) / columns;
@@ -177,6 +241,13 @@ internal unsafe partial class RenderEngine {
     }
 
     private void BindLighting() {
+        var neonInfo = new Vector4(NeonLightCount, 0, 0, 0);
+        Graphics.SetUniform(neonInfoUniform, &neonInfo, 1);
+        if (NeonLightCount > 0) {
+            fixed (Vector4* values = neonLightData) {
+                Graphics.SetUniform(neonLightsUniform, values, MaxNeonLights * 2);
+            }
+        }
         Vector4 texel = shadowTarget.Valid
             ? new(1f / (atlasColumns * shadowResolution), 1f / (atlasRows * shadowResolution), 0, 0)
             : Vector4.Zero;

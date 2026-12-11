@@ -1,13 +1,21 @@
-$input v_normal, v_world, v_tint
+$input v_normal, v_world, v_tint, v_emission
 #include <bgfx_shader.sh>
 
 uniform vec4 u_color;
 uniform vec4 u_ambient;
 uniform vec4 u_lights[32];
+uniform vec4 u_neonLights[16];
+uniform vec4 u_neonInfo;
+uniform vec4 u_emission;
 uniform mat4 u_shadowMatrices[48];
 uniform vec4 u_shadowInfo;
 uniform vec4 u_shadowTexel;
 SAMPLER2D(s_shadow, 0);
+
+float pointAttenuation(float distanceToLight, float range) {
+    float falloff = max(1.0 - distanceToLight / range, 0.0);
+    return falloff * falloff;
+}
 
 int pointFace(vec3 direction) {
     vec3 axis = abs(direction);
@@ -65,8 +73,7 @@ void main() {
         if (direction.w < 2.0) {
             float distanceToLight = length(delta);
             incident = delta / max(distanceToLight, 0.00001);
-            float falloff = max(1.0 - distanceToLight / position.w, 0.0);
-            attenuation = falloff * falloff;
+            attenuation = pointAttenuation(distanceToLight, position.w);
             if (direction.w > 0.0) {
                 float cosine = dot(-incident, direction.xyz);
                 attenuation *= smoothstep(parameters.x, mix(parameters.x, 1.0, 0.15), cosine);
@@ -88,5 +95,14 @@ void main() {
         }
         illumination += color.rgb * (diffuse * color.a);
     }
-    gl_FragColor = vec4(u_color.rgb * v_tint * illumination, u_color.a);
+    for (int i = 0; i < int(u_neonInfo.x); ++i) {
+        vec4 position = u_neonLights[i * 2];
+        vec4 color = u_neonLights[i * 2 + 1];
+        vec3 delta = position.xyz - v_world;
+        float distanceToLight = length(delta);
+        vec3 incident = delta / max(distanceToLight, 0.00001);
+        illumination += color.rgb * (color.a * max(dot(normal, incident), 0.0) *
+            pointAttenuation(distanceToLight, position.w));
+    }
+    gl_FragColor = vec4(u_color.rgb * v_tint * (illumination + v_emission + u_emission.x), u_color.a);
 }

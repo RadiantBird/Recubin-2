@@ -2,7 +2,15 @@ using System.Numerics;
 
 namespace Recubin;
 
-internal class Camera : Spatial {
+public class Camera : Spatial {
+    private float farPlane = 100f;
+    public float FarPlane {
+        get => farPlane;
+        set {
+            if (!float.IsFinite(value) || value <= 0.1f) throw new ArgumentOutOfRangeException(nameof(value));
+            farPlane = value;
+        }
+    }
     public CameraMode Mode { get; set; } = CameraMode.Free;
     public float MoveSpeed { get; set; } = 3f;
     public float RotationSpeed { get; set; } = 1.5f;
@@ -44,6 +52,6 @@ internal class Camera : Spatial {
         var world = Matrix4x4.CreateFromQuaternion(transform.Rotation) * Matrix4x4.CreateTranslation(transform.Position);
         Matrix4x4.Invert(world, out Matrix4x4 view);
         View = view;
-        Projection = Matrix4x4.CreatePerspectiveFieldOfView(MathF.PI / 3, aspectRatio, 0.1f, 100f);
+        Projection = Matrix4x4.CreatePerspectiveFieldOfView(MathF.PI / 3, aspectRatio, 0.1f, farPlane);
     }
 }

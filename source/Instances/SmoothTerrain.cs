@@ -12,6 +12,8 @@ public sealed partial class SmoothTerrain : Resource {
     private Vector3? fluidGravity;
     private Vector3? fluidGravityCenter;
     private float renderDistance = 100;
+    /// <summary>Controls terrain rendering without affecting collision or voxel data.</summary>
+    public bool RenderEnabled { get; set; } = true;
 
     public SmoothTerrain() => Name = nameof(SmoothTerrain);
 
@@ -198,6 +200,17 @@ public sealed partial class SmoothTerrain : Resource {
     public void SetVoxels(VoxelBounds bounds, Voxel value) => Edit(bounds, null, (_, _) => value);
     public void SetVoxels(VoxelCoord center, float radius, Voxel value) =>
         Edit(CheckedSphere(center, radius), (center, radius), (_, _) => value);
+
+    /// <summary>Updates a sphere in one edit, staging each changed chunk once.</summary>
+    public void UpdateVoxels(VoxelCoord center, float radius, Func<VoxelCoord, Voxel, Voxel> update) {
+        ArgumentNullException.ThrowIfNull(update);
+        Edit(CheckedSphere(center, radius), (center, radius), update);
+    }
+
+    public void UpdateVoxels(VoxelBounds bounds, Func<VoxelCoord, Voxel, Voxel> update) {
+        ArgumentNullException.ThrowIfNull(update);
+        Edit(bounds, null, update);
+    }
 
     public void Carve(VoxelBounds bounds) => Edit(bounds, null, (_, old) => old with { Density = -1 });
     public void Carve(VoxelCoord center, float radius) =>

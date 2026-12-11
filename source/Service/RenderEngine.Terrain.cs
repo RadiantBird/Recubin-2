@@ -41,7 +41,8 @@ internal unsafe partial class RenderEngine {
             }
         }
     }
-    private readonly record struct GpuTerrainMesh(VertexBufferHandle Vertices, IndexBufferHandle Indices) {
+    private readonly record struct GpuTerrainMesh(VertexBufferHandle Vertices, IndexBufferHandle Indices,
+        TerrainEmitter[] Emitters) {
         internal void Release() {
             Graphics.DestroyVertexBuffer(Vertices);
             Graphics.DestroyIndexBuffer(Indices);
@@ -83,7 +84,7 @@ internal unsafe partial class RenderEngine {
         Graphics.VertexLayoutBegin(&layout,rendererType);
         Graphics.VertexLayoutAdd(&layout,Attrib.Position,3,AttribType.Float,false,false);
         Graphics.VertexLayoutAdd(&layout,Attrib.Normal,3,AttribType.Float,false,false);
-        Graphics.VertexLayoutAdd(&layout,Attrib.Color0,3,AttribType.Float,false,false);
+        Graphics.VertexLayoutAdd(&layout,Attrib.Color0,4,AttribType.Float,false,false);
         Graphics.VertexLayoutEnd(&layout);
         terrainLayout = layout;
     }
@@ -219,7 +220,7 @@ internal unsafe partial class RenderEngine {
         TerrainView view, TerrainMeshVersion version, Vector3 down, TerrainMeshWorkPriority priority) {
         if (!fluid && terrain.RenderDistance <= 1) {
             TerrainMeshSource snapshot = TerrainMeshSource.Snapshot(terrain,key);
-            TerrainMesh mesh = TerrainMesher.Solid(snapshot,key);
+            TerrainMesh mesh = TerrainMesher.Solid(snapshot,key,collectEmission:true);
             if (Version(view,key,fluid:false) == version)
                 CacheMesh(view,new(key,false,version,Vector3.Zero),mesh);
             return true;
@@ -267,7 +268,7 @@ internal unsafe partial class RenderEngine {
         terrainRotation = (first + 1) % terrains.Count;
         for (int index = 0; index < terrains.Count; index++) {
             var terrain = terrains[(first + index) % terrains.Count];
-            if (terrain.FilePath.Length == 0) continue;
+            if (terrain.FilePath.Length == 0 || !terrain.RenderEnabled) continue;
             var view = GetTerrainView(terrain);
             if (view.Error != null) continue;
             try {
@@ -285,6 +286,10 @@ internal unsafe partial class RenderEngine {
         Vector3 radius = new(terrain.RenderDistance);
         VoxelBounds range = terrain.ChunkRange(eye-radius,eye+radius);
         bool rangeChanged = view.Range != range;
+        if (rangeChanged) {
+            view.SolidKeys.RemoveWhere(key => !range.Contains(key));
+            view.FluidKeys.RemoveWhere(key => !range.Contains(key));
+        }
         if (view.SolidIndexDirty || rangeChanged) {
             view.SolidScan = new(range);
             view.SolidIndexDirty = false;
@@ -299,6 +304,7 @@ internal unsafe partial class RenderEngine {
         view.Range = range;
         view.EditedSolid.RemoveWhere(key => !range.Contains(key));
         UpdateTerrainCandidates(terrain,view,liquidHalo,eye,forward,deadline);
+        TerrainUploadPending |= view.SolidScan != null || view.FluidScan != null;
 
         var selection = TerrainProfile.Measure("terrain_sort_cull");
         float scale = terrain.CellSize;
@@ -543,7 +549,7 @@ internal unsafe partial class RenderEngine {
             index = Graphics.CreateIndexBuffer(Graphics.Copy(data,checked((uint)(mesh.Indices.Length*sizeof(int)))),(ushort)BufferFlags.Index32);
         }
         if (vertex.Valid && index.Valid) {
-            replacement = new(vertex,index);
+            replacement = new(vertex,index,mesh.Emitters);
             return true;
         }
         if (vertex.Valid) Graphics.DestroyVertexBuffer(vertex);
@@ -561,6 +567,7 @@ internal unsafe partial class RenderEngine {
     private void DrawTerrain(TerrainDraw draw, bool preserveAlpha, bool transparent) {
         BindTerrain(draw);
         BindLighting();
+        BindEmission(0);
         var color = new Color4(1,1,1,transparent ? 0.65f : 1f);
         Graphics.SetUniform(colorUniform,&color,1);
         Graphics.SetState(SceneState(preserveAlpha,transparent),0);

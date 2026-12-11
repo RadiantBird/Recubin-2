@@ -3,7 +3,27 @@ using System.Numerics;
 namespace Recubin;
 
 public partial class Workspace {
-    public RaycastResult? Raycast(Vector3 origin, Vector3 direction, RaycastParams? @params = null) {
+    public RaycastResult? Raycast(Vector3 origin, Vector3 direction, RaycastParams? @params = null) =>
+        Cast(origin, direction, @params, null);
+
+    /// <summary>Returns surface intersections in distance order along a finite segment.</summary>
+    public IReadOnlyList<RaycastResult> RaycastAll(Vector3 origin, Vector3 direction, RaycastParams? @params = null) {
+        var hits = new List<RaycastResult>();
+        Cast(origin, direction, @params, hits);
+        hits.Sort((first, second) => first.Distance.CompareTo(second.Distance));
+        int next = 0;
+        foreach (var hit in hits.ToArray()) {
+            if (next > 0 && hits[next - 1] is var previous && previous.Instance == hit.Instance &&
+                previous.IsLiquid == hit.IsLiquid && Math.Abs(previous.Distance - hit.Distance) < 0.0001 &&
+                Vector3.Dot(previous.Normal, hit.Normal) > 0.999f) continue;
+            hits[next++] = hit;
+        }
+        hits.RemoveRange(next, hits.Count - next);
+        return hits;
+    }
+
+    private RaycastResult? Cast(Vector3 origin, Vector3 direction, RaycastParams? @params, List<RaycastResult>? hits) {
+        using var timing = TerrainProfile.Measure("workspace_raycast");
         if (!IsFinite(origin)) throw new ArgumentException("Ray origin must be finite.", nameof(origin));
         Vector3 endpoint = origin + direction;
         if (!IsFinite(direction) || !IsFinite(endpoint)) {
@@ -36,6 +56,14 @@ public partial class Workspace {
             if (!IsFinite(size) || size.X == 0 || size.Y == 0 || size.Z == 0) return;
             CFrame frame = cube.WorldCFrame;
             if (!IsFinite(frame.Position)) return;
+            var relative = new RayCoordinates((double)frame.Position.X - origin.X, (double)frame.Position.Y - origin.Y,
+                (double)frame.Position.Z - origin.Z);
+            double fractionOnLine = Math.Clamp(relative.Dot(direction) / (length * length), 0, closest);
+            // The world-space sphere bounds even a rotated shape and rejects distant props cheaply.
+            var separation = new RayCoordinates(relative.X - direction.X * fractionOnLine,
+                relative.Y - direction.Y * fractionOnLine, relative.Z - direction.Z * fractionOnLine);
+            if (separation.X * separation.X + separation.Y * separation.Y + separation.Z * separation.Z >
+                Dot(size, size) * 0.25 + 0.0001) return;
             Matrix4x4 rotation = Matrix4x4.CreateFromQuaternion(frame.Rotation);
             var local = new RaySegment(ToLocal(origin, frame.Position, size, rotation),
                 ToLocal(direction, Vector3.Zero, size, rotation));
@@ -68,22 +96,52 @@ public partial class Workspace {
             Vector3 upper = new(isLiquid ? TerrainChunk.Size - 0.5f : TerrainChunk.Size);
             RayCoordinates delta = ToLocal(direction, Vector3.Zero, new(scale), Matrix4x4.Identity);
             bool liquidHalo = isLiquid && (terrain.FluidGravityCenter.HasValue || down != Vector3.Zero);
-            foreach (VoxelCoord key in terrain.MeshCandidates(range, solid: !isLiquid, fluid: isLiquid, liquidHalo: liquidHalo)) {
+            var candidates = isLiquid ? terrain.MeshCandidates(range, solid: false, fluid: true, liquidHalo: liquidHalo)
+                : terrain.RaycastSolidCandidates(range);
+            foreach (VoxelCoord key in candidates) {
                 Vector3 chunkOrigin = terrain.ChunkOrigin(key);
                 if (!IsFinite(chunkOrigin)) continue;
                 var local = new RaySegment(ToLocal(origin, chunkOrigin, new(scale), Matrix4x4.Identity), delta);
                 if (!local.IntersectsBox(lower, upper, closest)) continue;
                 TerrainMesh mesh = isLiquid ? terrain.FluidMesh(key, down) : terrain.SolidMesh(key);
-                for (int i = 0; i < mesh.Indices.Length; i += 3) {
-                    if (local.TryHitTriangle(mesh.Vertices[mesh.Indices[i]].Position, mesh.Vertices[mesh.Indices[i + 1]].Position,
-                        mesh.Vertices[mesh.Indices[i + 2]].Position, closest, out double fraction, out Vector3 normal)) {
-                        Record(terrain, fraction, Vector3.Normalize(normal), isLiquid);
+                if (mesh.Indices.Length == 0) continue;
+                var triangles = mesh.Vertices;
+                var indices = mesh.Indices;
+                var index = mesh.RaycastIndex;
+                double limit = closest;
+                int bestTriangle = -1;
+                Vector3 bestNormal = default;
+                VisitMeshNode(0);
+                if (bestTriangle >= 0) Record(terrain, limit, Vector3.Normalize(bestNormal), isLiquid);
+
+                void VisitMeshNode(int nodeIndex) {
+                    var node = index.Nodes[nodeIndex];
+                    if (!local.IntersectsBox(node.Min, node.Max, limit)) return;
+                    if (node.Count == 0) {
+                        VisitMeshNode(node.Start);
+                        VisitMeshNode(node.Start + 1);
+                        return;
+                    }
+                    for (int i = node.Start; i < node.Start + node.Count; i++) {
+                        int triangle = index.Triangles[i];
+                        if (!local.TryHitTriangle(triangles[indices[triangle]].Position, triangles[indices[triangle + 1]].Position,
+                            triangles[indices[triangle + 2]].Position, limit, out double fraction, out Vector3 normal)) continue;
+                        if (hits != null) Record(terrain, fraction, Vector3.Normalize(normal), isLiquid);
+                        else if (bestTriangle < 0 || fraction < limit || triangle < bestTriangle) {
+                            limit = fraction;
+                            bestTriangle = triangle;
+                            bestNormal = normal;
+                        }
                     }
                 }
             }
         }
 
         void Record(Instance instance, double fraction, Vector3 normal, bool isLiquid) {
+            if (hits != null) {
+                hits.Add(new(instance, PointAt(fraction), normal, length * fraction, isLiquid));
+                return;
+            }
             if (fraction == closest && result is { } previous && (isLiquid || !previous.IsLiquid)) return;
             closest = fraction;
             result = new(instance, PointAt(fraction), normal, length * fraction, isLiquid);

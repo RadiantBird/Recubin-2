@@ -16,8 +16,10 @@ internal static class TerrainChecks {
             FrontierRollback(Path.Combine(directory.FullName,"frontier.sterrain"));
             DeferredChunks(Path.Combine(directory.FullName,"deferred.sterrain"));
             ProceduralChunks(Path.Combine(directory.FullName,"procedural.sterrain"));
+            UndergroundCameraAndCandidates(Path.Combine(directory.FullName,"underground.sterrain"),render);
             MeshAndPhysics(Path.Combine(directory.FullName,"physics.sterrain"),render);
             if (render) SolidMiningReadback(Path.Combine(directory.FullName,"mining.sterrain"));
+            if (render) NeonReadback(directory.FullName);
             foreach (Vector3? gravity in new Vector3?[]{null,new(1,-1,0),Vector3.Zero}) {
                 Fluid(Path.Combine(directory.FullName,$"water-{Guid.NewGuid():N}.sterrain"),gravity);
             }
@@ -168,6 +170,70 @@ internal static class TerrainChecks {
             }
         } finally {
             terrain.DiscardChanges();
+        }
+    }
+
+    private static void UndergroundCameraAndCandidates(string path, bool render) {
+        TerrainStore.Create(path, 1, null);
+        var workspace = new Workspace();
+        var terrain = new SmoothTerrain { FilePath = path, Parent = workspace };
+        terrain.SetChunkGenerator(new SolidTestGenerator());
+        try {
+            var pocket = new VoxelCoord(0, -10, 0);
+            var wall = new VoxelCoord(0, -10, -1);
+            var range = new VoxelBounds(new(-2,-12,-2),new(2,-8,2));
+            Require(terrain.MeshCandidates(range, solid: true, fluid: false).Count == 0,
+                "unedited underground solid chunks do not need meshes");
+            terrain.SetVoxels(new VoxelBounds(new(0,-160,0),new(15,-145,15)), Voxel.Empty);
+            var candidates = terrain.MeshCandidates(range, solid: true, fluid: false);
+            Require(candidates.Contains(pocket) && candidates.Contains(wall) && candidates.Count <= 8,
+                "a fully empty override exposes walls in neighboring chunks");
+
+            var character = new Model { Parent = workspace };
+            var root = new Cube { Name = "Root", Parent = character, Position = new(8,-152,2) };
+            var camera = new Camera { Mode = CameraMode.Character, Position = new(8,-152,-12) };
+            var user = new User(camera) { Character = character };
+            user.UpdateCamera(Vector3.Zero,Vector2.Zero,Vector2.Zero,0,0,workspace);
+            Require(camera.WorldPosition.Z > -0.5f && camera.WorldPosition.Z < root.WorldPosition.Z,
+                "the character camera stops before a wall between chunks");
+
+            terrain.SetVoxels(new VoxelBounds(new(0,-160,-16),new(15,-145,-1)), Voxel.Empty);
+            user.UpdateCamera(Vector3.Zero,Vector2.Zero,Vector2.Zero,0,0,workspace);
+            Require(Vector3.Distance(camera.WorldPosition,new(8,-152,-12)) < 0.001f,
+                "the character camera returns to its requested distance after clearing the wall");
+
+            if (render) {
+                _ = new Lighting { AmbientBrightness = 1, Parent = workspace };
+                using var renderer = new RenderEngine(workspace,camera);
+                renderer.InitializeViewport();
+                byte[] pixels = CaptureComplete(renderer);
+                Require(CountPixels(pixels,(r,g,b) => r>g+24 && r>b+30)>130000,
+                    "the underground scene renders solid walls around the camera");
+            }
+
+            var overrides = terrain.ExportChunkOverrides();
+            terrain.DiscardChanges();
+            terrain.ImportChunkOverrides(overrides);
+            Require(terrain.MeshCandidates(range, solid: true, fluid: false).Contains(wall),
+                "reloaded empty overrides still contribute underground mesh candidates");
+        } finally {
+            terrain.DiscardChanges();
+        }
+    }
+
+    private sealed class SolidTestGenerator : ITerrainChunkGenerator {
+        public VoxelBounds? CellBounds => null;
+        public bool MayGenerateFluid => false;
+        public IEnumerable<VoxelCoord> EnumerateCandidateChunks(VoxelBounds bounds) =>
+            throw new InvalidOperationException("Solid mesh lookup should use the density boundary candidates.");
+        public IEnumerable<VoxelCoord> EnumerateSolidMeshCandidates(VoxelBounds bounds) => [];
+        public TerrainChunkData GenerateChunk(VoxelCoord key) {
+            var data = new TerrainChunkData();
+            for (int z = 0; z < TerrainChunkData.Size; z++)
+                for (int y = 0; y < TerrainChunkData.Size; y++)
+                    for (int x = 0; x < TerrainChunkData.Size; x++)
+                        data[x,y,z] = new(1,TerrainMaterial.Rock,RockColor);
+            return data;
         }
     }
 
@@ -364,6 +430,104 @@ internal static class TerrainChecks {
                 terrain.Carve(Box(-3,-2,-3,1,0,3));
                 byte[] carved = CaptureComplete(renderer);
                 Require(!drained.SequenceEqual(carved),"GPU mesh updates after carving");
+            }
+        } finally {
+            terrain.DiscardChanges();
+        }
+    }
+
+    private static void NeonReadback(string directory) {
+        string path = Path.Combine(directory, "neon.sterrain");
+        var terrain = Create(path);
+        try {
+            var app = new Application();
+            var workspace = new Workspace { Name = "Workspace", Parent = app };
+            var camera = new Camera {
+                Name = "Camera", Parent = app,
+                CFrame = new(new(16,56,0), Quaternion.CreateFromAxisAngle(Vector3.UnitX,-MathF.PI/2))
+            };
+            _ = new Lighting { AmbientBrightness = 0, ShadowsEnabled = false, Parent = workspace };
+            var white = new Color3(1,1,1);
+            var red = new Color3(0.85f,0.09f,0.03f);
+            var green = new Color3(0.04f,0.8f,0.12f);
+            terrain.Fill(Box(-20,-2,-20,60,0,20),TerrainMaterial.Rock,white);
+            terrain.Fill(Box(14,0,-2,17,0,2),TerrainMaterial.Neon,red);
+            terrain.Save();
+            terrain.DiscardChanges();
+            Require(terrain.GetVoxel(new(16,0,0)).Material == TerrainMaterial.Neon, "terrain Neon persists in SQLite");
+            terrain.Parent = workspace;
+            var lamp = new Cube { Name = "Lamp", Parent = workspace, Position = new(0,3,0), Size = new(2),
+                Anchored = true, Color = green, Material = Material.Neon, Transparency = 1 };
+            string scenePath = Path.Combine(directory,"neon.rcbn");
+            var files = new FileManager();
+            files.Save(scenePath,app);
+            var reloaded = (Cube)files.Load(scenePath).Children["Workspace"].Children["Lamp"];
+            Require(reloaded.Material == Material.Neon && reloaded.Mass == 8 * PhysicalProperties.For(Material.Plastic).Density,
+                "Cube Neon round-trips in scenes with the expected mass");
+            using var renderer = new RenderEngine(workspace,camera);
+            renderer.InitializeViewport();
+            byte[] terrainFrame = CaptureComplete(renderer);
+            var surface = Pixel(terrainFrame, new(16,0.5f,0));
+            var nearby = Pixel(terrainFrame, new(16,0.5f,3));
+            var distant = Pixel(terrainFrame, new(45,0.5f,0));
+            Require(surface.R > 120 && surface.R > surface.G + 50, "Neon terrain emits in a dark scene");
+            Require(nearby.R > 8 && nearby.R > nearby.G + 5 && distant.R == 0,
+                "terrain Neon lights nearby rock across a chunk boundary and has finite range");
+            var terrainMesh = TerrainMesher.Solid(TerrainMeshSource.Live(terrain),new(0,0,0),collectEmission:true);
+            Require(terrainMesh.Emitters.Length is > 0 and <= 8, "terrain emitters are aggregated by region");
+            // Fully enclose a patch to check that solid-to-solid boundaries do not emit.
+            terrain.Fill(Box(34,-1,-2,37,-1,2),TerrainMaterial.Neon,red);
+            Require(TerrainMesher.Solid(TerrainMeshSource.Live(terrain),new(2,0,0),collectEmission:true)
+                .Emitters.Length == 0 &&
+                TerrainMesher.Solid(TerrainMeshSource.Live(terrain),new(2,-1,0),collectEmission:true)
+                .Emitters.Length == 0, "buried Neon produces no emitter");
+            terrain.Carve(Box(34,0,-2,37,0,2));
+            Require(Pixel(CaptureComplete(renderer),new(36,-0.5f,0)).R > 120, "carving rock exposes buried Neon");
+            terrain.Fill(Box(34,-2,-2,37,0,2),TerrainMaterial.Rock,white);
+            terrain.Carve(Box(14,0,-2,17,0,2));
+            Require(Pixel(CaptureComplete(renderer),new(16,0.5f,3)).R == 0 && renderer.NeonLightCount == 0,
+                "terrain light disappears when the source is mined");
+
+            lamp.Transparency = 0;
+            byte[] cubeFrame = CaptureComplete(renderer);
+            Require(Pixel(cubeFrame,new(0,4,0)).G > 120 && Pixel(cubeFrame,new(3,0.5f,0)).G > 20 &&
+                Pixel(cubeFrame,new(45,0.5f,0)).G == 0, "Neon Cube emits and lights nearby rock within range");
+            lamp.Transparency = 0.5f;
+            int halfBrightness = Pixel(CaptureComplete(renderer),new(3,0.5f,0)).G;
+            Require(halfBrightness > 0 && halfBrightness < Pixel(cubeFrame,new(3,0.5f,0)).G, "opacity controls Cube lighting");
+            lamp.Transparency = 0;
+            lamp.Position = new(28,3,0);
+            var moved = CaptureComplete(renderer);
+            Require(Pixel(moved,new(3,0.5f,0)).G == 0 && Pixel(moved,new(31,0.5f,0)).G > 20, "Neon light follows its Cube");
+            lamp.Material = Material.Plastic;
+            Require(Pixel(CaptureComplete(renderer),new(31,0.5f,0)).G == 0, "changing the Cube material stops lighting");
+
+            for (int i = 0; i < 8; i++) {
+                var light = new DirectionalLight { Name = "Light" + i, Direction = -Vector3.UnitY, Parent = workspace };
+                light.Source.Brightness = 0.01f;
+                light.Source.Color = new(0,0,1);
+            }
+            terrain.SetMaterial(Box(-19,-2,-19,59,0,19),TerrainMaterial.Neon);
+            var broad = CaptureComplete(renderer);
+            var broadMesh = TerrainMesher.Solid(TerrainMeshSource.Live(terrain),new(0,0,0),collectEmission:true);
+            Require(broadMesh.Emitters.Length is > 0 and <= 8 && renderer.NeonLightCount == RenderEngine.MaxNeonLights,
+                "a large terrain surface stays within both emitter limits with eight regular lights present");
+            Require(Pixel(broad,new(31,0.5f,0)).R > 120, "ordinary lights leave Neon emission visible");
+            terrain.SetMaterial(Box(-19,-2,-19,59,0,19),TerrainMaterial.Rock);
+            lamp.Material = Material.Neon;
+            Require(Pixel(CaptureComplete(renderer),new(31,0.5f,0)).G > 20 && renderer.NeonLightCount == 1,
+                "Neon lighting remains active when all regular light slots are occupied");
+            lamp.Destroy();
+            var removed = Pixel(CaptureComplete(renderer),new(31,0.5f,0));
+            Require(removed.G == 0 && removed.B > 0 && renderer.NeonLightCount == 0,
+                "removing the Cube leaves the ordinary lights in place");
+
+            (int R, int G, int B) Pixel(byte[] image, Vector3 position) {
+                var clip = Vector4.Transform(new Vector4(position,1), camera.View * camera.Projection);
+                int x = (int)((clip.X / clip.W + 1) * 240);
+                int y = (int)((1 - clip.Y / clip.W) * 160);
+                int offset = (y * 480 + x) * 4;
+                return (image[offset + 2],image[offset + 1],image[offset]);
             }
         } finally {
             terrain.DiscardChanges();

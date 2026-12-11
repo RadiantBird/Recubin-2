@@ -6,5 +6,6 @@ public enum Material {
     Wood,
     Rock,
     Metal,
-    Rubber
+    Rubber,
+    Neon
 }

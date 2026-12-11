@@ -6,6 +6,7 @@ public sealed partial class SmoothTerrain {
     private const int MeshCacheLimit = 96;
     private readonly Dictionary<VoxelCoord, MeshEntry> geometry = new();
     private readonly LinkedList<VoxelCoord> meshLru = new();
+    private readonly Dictionary<VoxelBounds, HashSet<VoxelCoord>> raycastSolidCandidates = new();
 
     private sealed class MeshEntry(LinkedListNode<VoxelCoord> node) {
         internal readonly LinkedListNode<VoxelCoord> Node = node;
@@ -31,8 +32,11 @@ public sealed partial class SmoothTerrain {
         using var timing = TerrainProfile.Measure(solid ? "solid_candidate_query" : "fluid_candidate_query");
         var candidates = new HashSet<VoxelCoord>();
         if (solid) {
+            var generated = chunkGenerator?.EnumerateSolidMeshCandidates(keys);
+            if (generated != null) candidates.UnionWith(generated.Where(keys.Contains));
             var search = new VoxelBounds(keys.Min,new(keys.Max.X+1,keys.Max.Y+1,keys.Max.Z+1));
-            foreach (var key in Store.Find(search,1)) {
+            // Empty overrides can expose the solid faces of unedited neighbors.
+            foreach (var key in Store.Find(search,generated == null ? 1 : 0,includeGenerated:generated == null)) {
                 for (int z = -1; z <= 0; z++) for (int y = -1; y <= 0; y++) for (int x = -1; x <= 0; x++) {
                     var owner = new VoxelCoord(key.X+x,key.Y+y,key.Z+z);
                     if (keys.Contains(owner)) candidates.Add(owner);
@@ -53,6 +57,15 @@ public sealed partial class SmoothTerrain {
             }
         }
         return candidates;
+    }
+
+    internal HashSet<VoxelCoord> RaycastSolidCandidates(VoxelBounds keys) {
+        if (chunkGenerator == null) return MeshCandidates(keys, solid: true, fluid: false);
+        if (raycastSolidCandidates.TryGetValue(keys, out var result)) return result;
+        result = MeshCandidates(keys, solid: true, fluid: false);
+        if (raycastSolidCandidates.Count >= 1024) raycastSolidCandidates.Clear();
+        raycastSolidCandidates.Add(keys, result);
+        return result;
     }
 
     internal bool HasSolidMeshCandidate(VoxelCoord key) {
@@ -118,6 +131,7 @@ public sealed partial class SmoothTerrain {
     }
 
     private void InvalidateMeshes(VoxelCoord key, uint solidAffected, uint collisionAffected, bool fluid) {
+        if (solidAffected != 0) raycastSolidCandidates.Clear();
         // Liquid surface samples may depend on neighboring chunks even when their own cells are dry.
         uint affected = fluid ? (1u << 27) - 1 : solidAffected;
         for (; affected != 0; affected &= affected - 1) {
@@ -135,6 +149,7 @@ public sealed partial class SmoothTerrain {
     }
 
     private void ResetGeometry() {
+        raycastSolidCandidates.Clear();
         geometry.Clear();
         meshLru.Clear();
         GeometryChanged?.Invoke(null,true,true);

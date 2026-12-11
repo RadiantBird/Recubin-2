@@ -35,7 +35,7 @@ internal static class Program {
                 var (workspace, camera, user) = started;
                 cancellationToken.ThrowIfCancellationRequested();
                 using var physics = new PhysicsEngine(workspace);
-                using var renderer = new RenderEngine(workspace, camera);
+                using var renderer = new RenderEngine(workspace, camera, user);
                 using var guiInput = new GuiInput(scene);
                 using (TerrainProfile.Measure("renderer_init")) renderer.init(vsync: false);
                 if (SDL.GetMouseFocus() == renderer.Window) {
@@ -63,7 +63,7 @@ internal static class Program {
                     for (int step = 0; step < steps; step++) {
                         scene.Scheduler.BeginFrame();
                         scene.Scheduler.AdvanceSimulationTime(PhysicsEngine.StepDuration);
-                        scene.Scheduler.Resume();
+                        using (TerrainProfile.Measure("source_update")) scene.Scheduler.Resume();
                         user.UpdateCharacter(physics);
                         using (TerrainProfile.Measure("physics_update")) physics.Update(PhysicsEngine.StepDuration);
                         if (profile != null && user.Root is { } root) {
@@ -73,7 +73,7 @@ internal static class Program {
                             TerrainProfile.Record("character_height_stud", user.GravityCenter is { } center
                                 ? Vector3.Distance(position, center) : position.Y);
                         }
-                        user.receiveContol(renderer.Window, physics, scene.Input, PhysicsEngine.StepDuration);
+                        user.receiveContol(renderer.Window, workspace, physics, scene.Input, PhysicsEngine.StepDuration);
                         if (user.Camera != null) renderer.Camera = user.Camera;
                         audio.Update(user.Camera);
                     }

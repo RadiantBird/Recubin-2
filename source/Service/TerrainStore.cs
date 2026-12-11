@@ -227,18 +227,18 @@ internal sealed class TerrainStore : IDisposable {
         using (TerrainProfile.Measure("chunk_temp_sql_write")) command.ExecuteNonQuery();
     }
 
-    internal List<VoxelCoord> Find(VoxelBounds bounds, int flags) {
+    internal List<VoxelCoord> Find(VoxelBounds bounds, int flags, bool includeGenerated = true) {
         using var timing = TerrainProfile.Measure("chunk_index_query");
         CheckRevision();
         using var command = Command("""
             SELECT c.x,c.y,c.z FROM chunk_bounds b JOIN chunks c ON c.id=b.id
             WHERE b.min_x BETWEEN $ax AND $bx AND b.min_y BETWEEN $ay AND $by AND b.min_z BETWEEN $az AND $bz
-                AND (c.flags & $flags)!=0
+                AND ($flags=0 OR (c.flags & $flags)!=0)
                 AND NOT EXISTS(SELECT 1 FROM edits e WHERE (e.x,e.y,e.z)=(c.x,c.y,c.z))
             UNION ALL
             SELECT e.x,e.y,e.z FROM edit_bounds b JOIN edits e ON e.id=b.id
             WHERE b.min_x BETWEEN $ax AND $bx AND b.min_y BETWEEN $ay AND $by AND b.min_z BETWEEN $az AND $bz
-                AND (e.flags & $flags)!=0
+                AND ($flags=0 OR (e.flags & $flags)!=0)
             """);
         BindBounds(command, bounds);
         command.Parameters.AddWithValue("$flags", flags);
@@ -250,9 +250,9 @@ internal sealed class TerrainStore : IDisposable {
             if (!dirtyChunks.ContainsKey(key) && seen.Add(key)) keys.Add(key);
         }
         foreach (var (key, dirty) in dirtyChunks) {
-            if ((dirty.Flags & flags) != 0 && bounds.Contains(key) && seen.Add(key)) keys.Add(key);
+            if ((flags == 0 || (dirty.Flags & flags) != 0) && bounds.Contains(key) && seen.Add(key)) keys.Add(key);
         }
-        if (chunkGenerator is { } generator) {
+        if (includeGenerated && chunkGenerator is { } generator && ((flags & 1) != 0 || generator.MayGenerateFluid)) {
             foreach (var key in generator.EnumerateCandidateChunks(bounds)) {
                 if (!bounds.Contains(key) || seen.Contains(key)) continue;
                 if ((flags & 1) != 0) {

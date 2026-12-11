@@ -7,13 +7,15 @@ namespace Recubin;
 
 internal unsafe partial class RenderEngine : Service, IDisposable {
     private Workspace workspace;
+    private readonly User? user;
     public Camera Camera { get; set; }
     private readonly List<Cube> cubes = new();
     private bool cacheDirty = true;
 
-    public RenderEngine(Workspace workspace, Camera camera) {
+    public RenderEngine(Workspace workspace, Camera camera, User? user = null) {
         this.workspace = workspace;
         Camera = camera;
+        this.user = user;
         Instance.TreeChanged += OnTreeChanged;
     }
 
@@ -203,7 +205,8 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
                     SDL.GetWindowSize(window, out logicalWidth, out logicalHeight) && logicalWidth > 0 && logicalHeight > 0) {
                     Vector2 wheel = new(evt.Wheel.X, evt.Wheel.Y);
                     if (evt.Wheel.Direction == SDL.MouseWheelDirection.Flipped) wheel = -wheel;
-                    if (guiInput.Wheel(wheel, input.MousePosition, new Vector2(logicalWidth, logicalHeight)))
+                    bool shift = input.IsKeyDown(Key.LeftShift) || input.IsKeyDown(Key.RightShift);
+                    if (guiInput.Wheel(wheel, input.MousePosition, new Vector2(logicalWidth, logicalHeight), shift))
                         input.ConsumeMouseWheelDelta(wheel);
                 }
                 input.PointerOverGui = guiInput.PointerOverGui;
@@ -310,6 +313,7 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
     private void DrawCube(Cube cube, bool preserveAlpha) {
         BindMesh(cube.Shape,CubeTransform(cube));
         BindLighting();
+        BindEmission(cube.Material == Material.Neon ? 1f : 0f);
         var color = new Color4(cube.Color.R,cube.Color.G,cube.Color.B,1f-cube.Transparency);
         Graphics.SetUniform(colorUniform,&color,1);
         Graphics.SetState(SceneState(preserveAlpha,cube.Transparency > 0),0);

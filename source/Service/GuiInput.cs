@@ -19,11 +19,13 @@ internal sealed class GuiInput : IDisposable {
         if (down) {
             for (int i = items.Count - 1; i >= 0; i--) {
                 if (items[i].Object is ScrollingFrame frame && items[i].Clip.Contains(position) &&
-                    ScrollBarHit(frame, items[i].Bounds, position, out bool vertical)) {
-                    dragging = frame;
-                    draggingVertical = vertical;
+                    ScrollBarHit(frame, items[i].Bounds, position, out bool vertical, out bool corner)) {
                     pressed = null;
-                    DragTo(frame, position, items[i].Bounds, vertical);
+                    if (!corner) {
+                        dragging = frame;
+                        draggingVertical = vertical;
+                        DragTo(frame, position, items[i].Bounds, vertical);
+                    }
                     return;
                 }
             }
@@ -74,23 +76,27 @@ internal sealed class GuiInput : IDisposable {
         hovered?.SetHovered(true);
     }
 
-    internal bool Wheel(Vector2 delta, Vector2 position, Vector2 viewport) {
+    internal bool Wheel(Vector2 delta, Vector2 position, Vector2 viewport, bool shift = false) {
         var items = layout.GetItems(viewport);
         for (int i = items.Count - 1; i >= 0; i--) {
             if (items[i].Object is not ScrollingFrame frame || !items[i].Clip.Contains(position) || !items[i].Bounds.Contains(position)) continue;
-            Vector2 movement = new(frame.HorizontalScrollEnabled ? -delta.X * 40 : 0,
-                frame.VerticalScrollEnabled ? -delta.Y * 40 : 0);
+            bool redirect = frame.HorizontalScrollEnabled && (shift || !frame.VerticalScrollEnabled);
+            float horizontal = delta.X != 0 || !redirect ? delta.X : delta.Y;
+            Vector2 movement = new(frame.HorizontalScrollEnabled ? -horizontal * 40 : 0,
+                frame.VerticalScrollEnabled && !redirect ? -delta.Y * 40 : 0);
             frame.SetCanvasPosition(frame.CanvasPosition + movement, items[i].Bounds.Size);
             return true;
         }
         return false;
     }
 
-    private static bool ScrollBarHit(ScrollingFrame frame, GuiLayout.Rect bounds, Vector2 point, out bool vertical) {
+    private static bool ScrollBarHit(ScrollingFrame frame, GuiLayout.Rect bounds, Vector2 point, out bool vertical, out bool corner) {
         float thickness = frame.ScrollBarThickness;
+        corner = false;
         if (!bounds.Contains(point)) { vertical = false; return false; }
         vertical = frame.VerticalScrollEnabled && frame.CanvasSize.Y > 1 && point.X >= bounds.Position.X + bounds.Size.X - thickness;
         bool horizontal = frame.HorizontalScrollEnabled && frame.CanvasSize.X > 1 && point.Y >= bounds.Position.Y + bounds.Size.Y - thickness;
+        corner = vertical && horizontal;
         return vertical || horizontal;
     }
 
@@ -98,11 +104,13 @@ internal sealed class GuiInput : IDisposable {
         Vector2 offset = frame.CanvasPosition;
         Vector2 viewport = bounds.Size;
         if (vertical) {
-            float track = MathF.Max(1, bounds.Size.Y - frame.ScrollBarThickness);
+            float corner = frame.HorizontalScrollEnabled && frame.CanvasSize.X > 1 ? frame.ScrollBarThickness : 0;
+            float track = MathF.Max(1, bounds.Size.Y - corner);
             float max = bounds.Size.Y * (frame.CanvasSize.Y - 1);
             offset.Y = Math.Clamp((point.Y - bounds.Position.Y) / track, 0, 1) * max;
         } else {
-            float track = MathF.Max(1, bounds.Size.X - frame.ScrollBarThickness);
+            float corner = frame.VerticalScrollEnabled && frame.CanvasSize.Y > 1 ? frame.ScrollBarThickness : 0;
+            float track = MathF.Max(1, bounds.Size.X - corner);
             float max = bounds.Size.X * (frame.CanvasSize.X - 1);
             offset.X = Math.Clamp((point.X - bounds.Position.X) / track, 0, 1) * max;
         }

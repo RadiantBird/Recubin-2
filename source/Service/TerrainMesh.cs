@@ -3,9 +3,13 @@ using System.Numerics;
 
 namespace Recubin;
 
-internal readonly record struct TerrainVertex(Vector3 Position, Vector3 Normal, Vector3 Color);
+internal readonly record struct TerrainVertex(Vector3 Position, Vector3 Normal, Vector3 Color, float Emission = 0);
+internal readonly record struct TerrainEmitter(Vector3 Center, Vector3 Normal, Vector3 Color, float Area);
 internal sealed record TerrainMesh(TerrainVertex[] Vertices, int[] Indices, TerrainMaterial[]? TriangleMaterials = null) {
     internal static readonly TerrainMesh Empty = new([], [], []);
+    internal TerrainEmitter[] Emitters { get; init; } = [];
+    private TerrainRaycastIndex? raycastIndex;
+    internal TerrainRaycastIndex RaycastIndex => raycastIndex ??= new(Vertices, Indices);
 }
 
 internal sealed class TerrainMeshSource {
@@ -163,7 +167,8 @@ internal static partial class TerrainMesher {
     private static int SampleIndex(VoxelCoord point) =>
         point.X + 1 + (point.Y + 1)*SampleSize + (point.Z + 1)*SampleSize*SampleSize;
 
-    internal static TerrainMesh Solid(TerrainMeshSource source, VoxelCoord key, SolidMeshMetrics? metrics = null) {
+    internal static TerrainMesh Solid(TerrainMeshSource source, VoxelCoord key, SolidMeshMetrics? metrics = null,
+        bool collectEmission = false) {
         using var timing = TerrainProfile.Measure("solid_mesh");
         metrics?.Begin();
         var start = TerrainChunk.Start(key);
@@ -191,6 +196,7 @@ internal static partial class TerrainMesher {
         var triangleMaterials = new List<TerrainMaterial>();
         var edges = new Dictionary<(int,int),int>();
         var corners = new VoxelCoord[8];
+        EmittingRegion[]? emittingRegions = null;
         Span<int> inside = stackalloc int[4], outside = stackalloc int[4];
         foreach (var cell in TerrainChunk.Keys(new(default,new(15,15,15)))) {
             int mask = 0;
@@ -231,6 +237,11 @@ internal static partial class TerrainMesher {
         }
         long outputStarted = metrics?.TimingsEnabled == true ? Stopwatch.GetTimestamp() : 0;
         TerrainMesh result = indices.Count == 0 ? TerrainMesh.Empty : new(vertices.ToArray(),indices.ToArray(),triangleMaterials.ToArray());
+        if (emittingRegions != null) {
+            result = result with { Emitters = emittingRegions.Where(region => region.Area > 0)
+                .Select(region => new TerrainEmitter(region.Center, region.Normal, region.ColorSum / region.Area, region.Area))
+                .ToArray() };
+        }
         if (metrics != null) {
             if (metrics.TimingsEnabled) metrics.EndOutputArray(outputStarted);
             metrics.Complete(result);
@@ -273,23 +284,24 @@ internal static partial class TerrainMesher {
             long edgeStarted = timed ? Stopwatch.GetTimestamp() : 0;
             VoxelCoord a = corners[inner], b = corners[outer];
             int ia = SampleIndex(a), ib = SampleIndex(b);
+            TerrainCell solid = samples[ia];
+            bool emits = solid.Material == TerrainMaterial.Neon;
             var edge = ia < ib ? (ia,ib) : (ib,ia);
-            // Edges ending at an exact zero sample share the same mesh vertex.
-            if (samples[ib].Density == 0) edge = (ib,ib);
+            // Keep the color and emission from a Neon edge at a shared zero sample.
+            if (samples[ib].Density == 0 && !emits) edge = (ib,ib);
             if (edges.TryGetValue(edge,out int found)) {
                 if (metrics != null) metrics.RecordEdgeHit();
                 if (timed) metrics!.EndEdge(edgeStarted);
                 return found;
             }
             if (metrics != null) metrics.RecordEdgeMiss();
-            TerrainCell solid = samples[ia];
             float fraction = solid.Density / (solid.Density - samples[ib].Density);
             Vector3 location = Vector3.Lerp(a.Vector,b.Vector,fraction);
             Vector3 normal = Vector3.Lerp(Gradient(ia),Gradient(ib),fraction);
             if (normal.LengthSquared() < 1e-12f) normal = b.Vector-a.Vector;
             var color = new Vector3(solid.Color.R,solid.Color.G,solid.Color.B);
             edges.Add(edge,vertices.Count);
-            vertices.Add(new(location,Vector3.Normalize(normal),color));
+            vertices.Add(new(location,Vector3.Normalize(normal),color,emits ? 1f : 0f));
             if (metrics != null) metrics.VerticesAdded++;
             if (timed) metrics!.EndEdge(edgeStarted);
             return vertices.Count - 1;
@@ -306,11 +318,40 @@ internal static partial class TerrainMesher {
             }
             indices.Add(a);
             if (Vector3.Dot(surface,towardAir) >= 0) { indices.Add(b); indices.Add(c); }
-            else { indices.Add(c); indices.Add(b); }
+            else { indices.Add(c); indices.Add(b); surface = -surface; }
             triangleMaterials.Add(material);
+            if (collectEmission) {
+                var first = vertices[a];
+                var second = vertices[b];
+                var third = vertices[c];
+                float emission = first.Emission + second.Emission + third.Emission;
+                if (emission > 0) {
+                    var color = (first.Color * first.Emission + second.Color * second.Emission + third.Color * third.Emission) / emission;
+                    float area = surface.Length() * 0.5f * (emission / 3f);
+                    Vector3 center = (first.Position + second.Position + third.Position) / 3f;
+                    const int halfSize = TerrainChunk.Size / 2;
+                    int regionIndex = (center.X >= halfSize ? 1 : 0) | (center.Y >= halfSize ? 2 : 0) |
+                        (center.Z >= halfSize ? 4 : 0);
+                    emittingRegions ??= new EmittingRegion[8];
+                    ref var region = ref emittingRegions[regionIndex];
+                    float contribution = area * MathF.Max(color.X, MathF.Max(color.Y, color.Z));
+                    if (region.Area == 0 || contribution > region.RepresentativeContribution) {
+                        region.RepresentativeContribution = contribution;
+                        region.Center = center;
+                        region.Normal = Vector3.Normalize(surface);
+                    }
+                    region.Area += area;
+                    region.ColorSum += color * area;
+                }
+            }
             if (metrics != null) metrics.RecordTriangleEmitted();
             if (timed) metrics!.EndTriangle(triangleStarted);
         }
+    }
+
+    private struct EmittingRegion {
+        internal Vector3 Center, Normal, ColorSum;
+        internal float Area, RepresentativeContribution;
     }
 
     // Reduce only manifold interior edges. Boundary triangles and their vertices are pinned
@@ -400,7 +441,8 @@ internal static partial class TerrainMesher {
         void Merge(int keep, int remove, Vector3 position) {
             var a = vertices[keep];
             var b = vertices[remove];
-            vertices[keep] = new(position,Vector3.Normalize(a.Normal+b.Normal),(a.Color+b.Color)*0.5f);
+            vertices[keep] = new(position,Vector3.Normalize(a.Normal+b.Normal),(a.Color+b.Color)*0.5f,
+                (a.Emission+b.Emission)*0.5f);
             foreach (int t in incident[remove].ToArray()) {
                 if (incident[keep].Contains(t)) {
                     for (int j = 0; j < 3; j++) incident[indices[t+j]].Remove(t);

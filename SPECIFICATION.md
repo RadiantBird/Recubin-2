@@ -63,6 +63,8 @@
 
 - `User.Character` は Model、`User.Camera` は Camera を参照する。`UpVector` の既定値はワールド `(0, 1, 0)`。
 - `User.GravityCenter` は省略可能なワールド座標。設定すると、中心から Root への外向き方向を Humanoid の姿勢、歩行、ジャンプ、Character カメラの上方向に使う。カメラの周回オフセットは上方向の変化に合わせて回転する。未設定または Root が中心にある場合は `UpVector` を使う。剛体への力は個別の `VectorForce` で設定する。
+- `GravityCenter` を持つ Free カメラは、カメラ位置から見た中心の反対方向を上下の基準とする。Q/Eはその方向に移動し、移動に伴う基準方向の変化に視線を追従させる。中心では `UpVector` を使う。
+- 再生時の Character カメラは、Root と希望のカメラ位置の間に固体地形か衝突可能な物体がある場合、その手前まで寄る。遮蔽物がなくなると希望の距離に戻る。プレイヤーと `GravityCenter` がある場合、FPS表示に Root のワールド座標と重力中心からの相対座標を表示する。
 - `Humanoid` は同じ親 Model の直接の子である `Root` という名前の Cube を対象とする。User は最初に見つけた Humanoid をキャッシュし、Character の子構成が変わると再検索する。
 - Root の上方向を `UpVector` に合わせ、上方向まわりの回転は許可する。補正は `WorldCFrame` を通し、Root の線速度を変更せず、傾き方向の角速度を制限する。固定された Root は操作しない。
 - `Camera.Mode` は `Free`、`Character`、`Programmable`。既定は Free。移動速度と回転速度は Camera が保持する。`LocalRotationOption` は X/Y/Z 別にローカル軸かワールド軸かを選び、既定はすべてローカル。
@@ -71,6 +73,8 @@
 - Space を押した瞬間、正規化した `UpVector` 方向へジャンプの力積を一度加える。接地判定はないため、空中でも押し直せば再ジャンプできる。Programmable は User によるカメラ操作を行わない。
 
 ## 照明と天球
+
+- `Material.Neon` の Cube と `TerrainMaterial.Neon` の露出面は、`Color` で自己発光し、同じ色で周囲を照らす。地形メッシュは各軸8セルの領域ごとに発光面を集約する。通常の照明枠に加えて最大8個のNeon光源を視錐台とカメラ位置から選ぶ。到達距離は4〜20 studで、Neon光源の影は生成しない。物理特性はCubeでPlastic、地形でRockに従う。
 
 - Workspace の子孫から最初に見つかる `Lighting` の設定を使う。別の Workspace に属する光源や Lighting はその Workspace の設定に従う。Lighting を置かない場合の既定値は白の環境光（強度 0.25）、影有効、マップ解像度 512、影の距離 60 stud、深度バイアス 0.0002。
 - PointLight、SpotLight、DirectionalLight は Spatial。Model を含む Workspace 内の任意の親の下に配置できる。光源は `Source` に通常の C# クラス `LightSource` を保持する。既定値は白、強度 1、有効、影あり。点光源とスポットライトの `Range` は stud 単位で既定値 20。距離減衰は範囲の境界でゼロになる。
@@ -81,6 +85,7 @@
 
 ## SmoothTerrain
 
+- 手続き型生成器は `EnumerateSolidMeshCandidates` で基礎地形の密度境界がある描画候補を返せる。編集済みチャンクと、その境界を共有する隣接チャンクはエンジンが別途候補に加える。全セルが空の変更チャンクも含む。
 - `SmoothTerrain` は `Resource` を継承し、最も近い Workspace に属する。グリッドの原点 `Origin` はワールド座標。整数のセル座標を密度サンプル位置とし、セル幅はデータ作成時に stud で指定する。既定値は 1 stud。
 - `GetVoxel` / `SetVoxel`、直方体・球の `GetVoxels` / `SetVoxels`、`Carve` / `Fill` / `SetMaterial` を提供する。直方体の上下限は両端を含む。球は中心セルからの距離で判定する。密度は −1〜1 で、正を固体とする。未作成セルは密度 −1、液量ゼロ。固体の材質・色と、液体の種類・充填量を独立して保持する。未定義の 16 ビット液体 ID はゲームが使用できる。
 - `SetUserData<T>` / `TryGetUserData<T>` / `RemoveUserData` はセルに疎な型付き JSON を保持する。スキーマ ID はゲームが付与する。保存前に指定した型で往復できることを検証し、シリアライズ失敗時は以前の値を維持する。

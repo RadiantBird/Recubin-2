@@ -46,6 +46,13 @@ public interface ITerrainChunkGenerator {
     /// <summary>Enumerates potentially non-empty chunks intersecting the requested chunk-coordinate bounds.</summary>
     IEnumerable<VoxelCoord> EnumerateCandidateChunks(VoxelBounds chunkBounds);
 
+    /// <summary>
+    /// Optionally enumerates mesh owners where the unedited terrain may have a solid density boundary.
+    /// Include owners whose cells cross a boundary at the positive edge of the chunk. The engine
+    /// adds stored chunks and their affected neighbors separately. Null uses the general lookup.
+    /// </summary>
+    IEnumerable<VoxelCoord>? EnumerateSolidMeshCandidates(VoxelBounds chunkBounds) => null;
+
     /// <summary>Generates the base voxel data for the requested chunk. Empty cells must use <see cref="Voxel.Empty"/>.</summary>
     TerrainChunkData GenerateChunk(VoxelCoord chunkCoordinate);
 }

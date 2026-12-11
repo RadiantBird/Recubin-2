@@ -4,6 +4,7 @@ using SDL3;
 
 internal static class InputChecks {
     internal static void Run(string directory) {
+        RadialFreeCamera();
         const uint window = 42;
         var app = new Application();
         var workspace = new Workspace { Parent = app };
@@ -119,6 +120,27 @@ internal static class InputChecks {
             Require(SDL.PushEvent(ref input), SDL.GetError());
             while (SDL.PollEvent(out var next)) app.Input.Process(next, window);
         }
+    }
+
+    private static void RadialFreeCamera() {
+        var center = new Vector3(20, -30, 40);
+        var camera = new Camera { Mode = CameraMode.Free, Position = center + new Vector3(100, 0, 0), MoveSpeed = 10 };
+        var user = new User(camera) { GravityCenter = center };
+        user.UpdateCamera(Vector3.Zero, Vector2.Zero, Vector2.Zero, 0, 1);
+        Vector3 initial = camera.WorldPosition;
+        user.UpdateCamera(Vector3.UnitY, Vector2.Zero, Vector2.Zero, 0, 1);
+        Require(Vector3.Distance(camera.WorldPosition, initial + Vector3.UnitX * 10) < 0.001f,
+            "free camera vertical movement follows radial up");
+        for (int i = 0; i < 400; i++) {
+            user.UpdateCamera(new Vector3(1, 0, 0), Vector2.Zero, new Vector2(0.5f, -0.2f), 0, 0.1f);
+            Vector3 radial = Vector3.Normalize(camera.WorldPosition - center);
+            Vector3 right = Vector3.Transform(Vector3.UnitX, camera.WorldCFrame.Rotation);
+            Require(MathF.Abs(Vector3.Dot(right, radial)) < 0.001f && float.IsFinite(right.X),
+                "free camera remains level while moving and rotating around gravity");
+        }
+        camera.WorldPosition = center;
+        user.UpdateCamera(Vector3.Zero, Vector2.Zero, Vector2.Zero, 0, 1);
+        Require(float.IsFinite(camera.WorldCFrame.Rotation.W), "free camera handles the gravity center");
     }
 
     private static void Require(bool condition, string message) {
