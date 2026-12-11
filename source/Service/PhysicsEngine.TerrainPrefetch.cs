@@ -56,7 +56,7 @@ internal partial class PhysicsEngine {
                     var mesh = terrain.SolidMesh(key);
                     if (mesh.Indices.Length == 0) return true;
                     TerrainMaterial[] materials = mesh.TriangleMaterials is { Length: > 0 } triangleMaterials
-                        ? triangleMaterials.Select(material => material == TerrainMaterial.None ? TerrainMaterial.Rock : material).Distinct().ToArray()
+                        ? triangleMaterials.Select(PhysicalProperties.CollisionMaterial).Distinct().ToArray()
                         : [TerrainMaterial.Rock];
                     if (materials.Length != 1) continue;
                     TerrainMaterial material = materials[0];

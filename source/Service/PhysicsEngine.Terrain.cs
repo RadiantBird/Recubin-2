@@ -265,7 +265,7 @@ internal partial class PhysicsEngine {
         for (int triangle = 0; triangle < triangleCount; triangle++) {
             TerrainMaterial material = mesh.TriangleMaterials is { Length: > 0 } materials
                 ? materials[triangle] : TerrainMaterial.Rock;
-            if (material == TerrainMaterial.None) material = TerrainMaterial.Rock;
+            material = PhysicalProperties.CollisionMaterial(material);
             if (onlyMaterial is { } filter && material != filter) continue;
             if (!trianglesByMaterial.TryGetValue(material,out var selected)) trianglesByMaterial.Add(material,selected = new());
             selected.Add(triangle);

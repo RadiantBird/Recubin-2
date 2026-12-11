@@ -17,6 +17,7 @@ internal partial class PhysicsEngine : Service, IDisposable {
     private readonly Dictionary<BaseCube, PhysicsBody> bodies = new();
     private readonly Dictionary<CollidableReference, BaseCube> collidables = new();
     private readonly List<VectorForce> vectorForces = new();
+    private readonly List<CharacterMotor> characterMotors = new();
     private readonly Dictionary<Cube, Vector3> groundedBrakes = new();
 
     private sealed class PhysicsBody {
@@ -77,6 +78,7 @@ internal partial class PhysicsEngine : Service, IDisposable {
     private void Collect(Instance instance, HashSet<BaseCube> cubes) {
         if (instance is BaseCube cube) cubes.Add(cube);
         if (instance is VectorForce force && BelongsToWorkspace(force.Parent)) vectorForces.Add(force);
+        if (instance is CharacterMotor motor && motor.Parent is Cube) characterMotors.Add(motor);
         if (terrainTreeDirty && instance is SmoothTerrain terrain && terrain.IsInWorkspace(workspace)) terrains.Add(terrain);
         foreach (var child in instance.Children.Values) Collect(child, cubes);
     }
@@ -144,6 +146,7 @@ internal partial class PhysicsEngine : Service, IDisposable {
         if (!float.IsFinite(deltaTime) || deltaTime <= 0) throw new ArgumentOutOfRangeException(nameof(deltaTime));
         var cubes = new HashSet<BaseCube>();
         vectorForces.Clear();
+        characterMotors.Clear();
         if (terrainTreeDirty) terrains.Clear();
         Collect(workspace, cubes);
         terrainTreeDirty = false;
@@ -176,6 +179,7 @@ internal partial class PhysicsEngine : Service, IDisposable {
         }
         ApplyVectorForces(deltaTime);
         UpdateTerrain(deltaTime);
+        foreach (var motor in characterMotors) ApplyCharacterMotor(motor, deltaTime);
         var heldPositions = new List<(BodyHandle Handle, Vector3 Position, Vector3 Up)>();
         foreach (var (cube, up) in groundedBrakes) {
             if (!bodies.TryGetValue(cube, out var entry) || entry.Anchored || !HasGroundSupport(cube, up)) continue;
@@ -254,6 +258,48 @@ internal partial class PhysicsEngine : Service, IDisposable {
         TerrainProfile.Record("jump");
     }
 
+    private void ApplyCharacterMotor(CharacterMotor motor, float deltaTime) {
+        var requestedJump = motor.TakeJump();
+        var up = motor.Up;
+        float length = up.LengthSquared();
+        if (motor.Parent is not Cube cube || !bodies.TryGetValue(cube, out var entry) || entry.Anchored ||
+            !float.IsFinite(length) || length < 1e-8f) {
+            motor.Grounded = false;
+            motor.GroundCheckCountdown = 0;
+            return;
+        }
+        up = Vector3.Normalize(up);
+        var body = simulation.Bodies[entry.Body];
+        ConstrainAngularVelocity(cube, up);
+        float verticalSpeed = Vector3.Dot(body.Velocity.Linear, up);
+        if (verticalSpeed > 0.08f) {
+            motor.Grounded = false;
+            motor.GroundCheckCountdown = 0;
+            return;
+        }
+        if (requestedJump.HasValue || motor.GroundCheckCountdown-- <= 0 || verticalSpeed < -0.18f) {
+            motor.Grounded = HasGroundSupport(cube, up);
+            motor.GroundCheckCountdown = 3;
+        }
+        if (!motor.Grounded) return;
+        if (requestedJump is { } jump && float.IsFinite(jump.LengthSquared()) && Vector3.Dot(jump, up) > 0) {
+            groundedBrakes.Remove(cube);
+            body.Awake = true;
+            body.Velocity.Linear = jump / StudsPerMeter;
+            motor.Grounded = false;
+            motor.GroundCheckCountdown = 0;
+            motor.JumpCount++;
+            return;
+        }
+        var velocity = motor.DesiredVelocity;
+        if (!float.IsFinite(velocity.LengthSquared()) || velocity == Vector3.Zero) {
+            body.Velocity.Linear = up * verticalSpeed;
+            groundedBrakes.Remove(cube);
+            return;
+        }
+        SteerCharacter(cube, up, velocity, deltaTime);
+    }
+
     internal void BrakeCharacterOnGround(Cube cube, Vector3 up) {
         groundedBrakes.Remove(cube);
         if (!bodies.TryGetValue(cube, out var entry) || entry.Anchored) return;
@@ -285,12 +331,16 @@ internal partial class PhysicsEngine : Service, IDisposable {
     }
 
     internal void MoveCharacter(Cube cube, Vector3 direction, Vector3 up, float deltaTime) {
+        SteerCharacter(cube, up, direction * 12f, deltaTime);
+    }
+
+    private void SteerCharacter(Cube cube, Vector3 up, Vector3 velocityStuds, float deltaTime) {
         groundedBrakes.Remove(cube);
         if (!bodies.TryGetValue(cube, out var entry) || entry.Anchored) return;
         var body = simulation.Bodies[entry.Body];
         Vector3 velocity = body.Velocity.Linear;
         Vector3 horizontal = velocity - up * Vector3.Dot(velocity, up);
-        Vector3 desired = direction * (12f / StudsPerMeter);
+        Vector3 desired = (velocityStuds - up * Vector3.Dot(velocityStuds, up)) / StudsPerMeter;
         Vector3 change = desired - horizontal;
         float maxChange = 80f / StudsPerMeter * deltaTime;
         if (change.LengthSquared() > maxChange * maxChange) change = Vector3.Normalize(change) * maxChange;
