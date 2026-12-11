@@ -244,18 +244,26 @@ internal sealed class TerrainStore : IDisposable {
         command.Parameters.AddWithValue("$flags", flags);
         using var rows = command.ExecuteReader();
         var keys = new List<VoxelCoord>();
+        var seen = new HashSet<VoxelCoord>();
         while (rows.Read()) {
             VoxelCoord key = new(rows.GetInt32(0), rows.GetInt32(1), rows.GetInt32(2));
-            if (!dirtyChunks.ContainsKey(key)) keys.Add(key);
+            if (!dirtyChunks.ContainsKey(key) && seen.Add(key)) keys.Add(key);
         }
         foreach (var (key, dirty) in dirtyChunks) {
-            if ((dirty.Flags & flags) != 0 && bounds.Contains(key)) keys.Add(key);
+            if ((dirty.Flags & flags) != 0 && bounds.Contains(key) && seen.Add(key)) keys.Add(key);
         }
         if (chunkGenerator is { } generator) {
             foreach (var key in generator.EnumerateCandidateChunks(bounds)) {
-                if (!bounds.Contains(key) || keys.Contains(key)) continue;
-                var occupancy = Read(key).GetFluidOccupancy();
-                if (((flags & 1) != 0 && occupancy.Solid) || ((flags & 2) != 0 && occupancy.WetCells != 0)) keys.Add(key);
+                if (!bounds.Contains(key) || seen.Contains(key)) continue;
+                if ((flags & 1) != 0) {
+                    // Candidate enumeration already promises potentially non-empty chunks. Defer
+                    // procedural generation until a selected chunk actually needs a mesh snapshot.
+                    seen.Add(key);
+                    keys.Add(key);
+                } else if ((flags & 2) != 0 && generator.MayGenerateFluid) {
+                    var occupancy = Read(key).GetFluidOccupancy();
+                    if (occupancy.WetCells != 0 && seen.Add(key)) keys.Add(key);
+                }
             }
         }
         return keys;

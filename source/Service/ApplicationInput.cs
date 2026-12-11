@@ -6,6 +6,8 @@ namespace Recubin;
 internal sealed class ApplicationInput {
     private readonly HashSet<Key> keys = new();
     private readonly HashSet<MouseButton> buttons = new();
+    private Vector2 pendingRightDragDelta;
+    private Vector2 pendingMouseWheelDelta;
     internal readonly Signal<Key> KeyPressed = new();
     internal readonly Signal<Key> KeyReleased = new();
     internal readonly Signal<MouseButton> MouseButtonPressed = new();
@@ -17,6 +19,20 @@ internal sealed class ApplicationInput {
 
     internal bool IsKeyDown(Key key) => keys.Contains(key);
     internal bool IsMouseButtonDown(MouseButton button) => buttons.Contains(button);
+
+    internal Vector2 TakeRightDragDelta() {
+        Vector2 delta = pendingRightDragDelta;
+        pendingRightDragDelta = Vector2.Zero;
+        return delta;
+    }
+
+    internal Vector2 TakeMouseWheelDelta() {
+        Vector2 delta = pendingMouseWheelDelta;
+        pendingMouseWheelDelta = Vector2.Zero;
+        return delta;
+    }
+
+    internal void ConsumeMouseWheelDelta(Vector2 delta) => pendingMouseWheelDelta -= delta;
 
     internal void BeginFrame() {
         MouseDelta = Vector2.Zero;
@@ -47,18 +63,24 @@ internal sealed class ApplicationInput {
                 break;
             case SDL.EventType.MouseMotion when input.Motion.WindowID == windowId:
                 MousePosition = new Vector2(input.Motion.X, input.Motion.Y);
-                MouseDelta += new Vector2(input.Motion.XRel, input.Motion.YRel);
+                var motion = new Vector2(input.Motion.XRel, input.Motion.YRel);
+                MouseDelta += motion;
+                if (buttons.Contains(MouseButton.Right)) pendingRightDragDelta += motion;
                 break;
             case SDL.EventType.MouseWheel when input.Wheel.WindowID == windowId:
                 MousePosition = new Vector2(input.Wheel.MouseX, input.Wheel.MouseY);
                 var wheel = new Vector2(input.Wheel.X, input.Wheel.Y);
-                MouseWheelDelta += input.Wheel.Direction == SDL.MouseWheelDirection.Flipped ? -wheel : wheel;
+                if (input.Wheel.Direction == SDL.MouseWheelDirection.Flipped) wheel = -wheel;
+                MouseWheelDelta += wheel;
+                pendingMouseWheelDelta += wheel;
                 break;
             case SDL.EventType.WindowFocusLost when input.Window.WindowID == windowId:
                 var releasedKeys = keys.ToArray();
                 var releasedButtons = buttons.ToArray();
                 keys.Clear();
                 buttons.Clear();
+                pendingRightDragDelta = Vector2.Zero;
+                pendingMouseWheelDelta = Vector2.Zero;
                 foreach (var released in releasedKeys) KeyReleased.Dispatch(released);
                 foreach (var released in releasedButtons) MouseButtonReleased.Dispatch(released);
                 break;

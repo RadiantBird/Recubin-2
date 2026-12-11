@@ -55,15 +55,16 @@ internal sealed class GuiInput : IDisposable {
         }
     }
 
-    internal void Wheel(Vector2 delta, Vector2 position, Vector2 viewport) {
+    internal bool Wheel(Vector2 delta, Vector2 position, Vector2 viewport) {
         var items = layout.GetItems(viewport);
         for (int i = items.Count - 1; i >= 0; i--) {
             if (items[i].Object is not ScrollingFrame frame || !items[i].Clip.Contains(position) || !items[i].Bounds.Contains(position)) continue;
             Vector2 movement = new(frame.HorizontalScrollEnabled ? -delta.X * 40 : 0,
                 frame.VerticalScrollEnabled ? -delta.Y * 40 : 0);
             frame.SetCanvasPosition(frame.CanvasPosition + movement, items[i].Bounds.Size);
-            return;
+            return true;
         }
+        return false;
     }
 
     private static bool ScrollBarHit(ScrollingFrame frame, GuiLayout.Rect bounds, Vector2 point, out bool vertical) {

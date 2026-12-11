@@ -73,7 +73,7 @@ internal static class Program {
                             TerrainProfile.Record("character_height_stud", user.GravityCenter is { } center
                                 ? Vector3.Distance(position, center) : position.Y);
                         }
-                        user.receiveContol(renderer.Window, physics, PhysicsEngine.StepDuration);
+                        user.receiveContol(renderer.Window, physics, scene.Input, PhysicsEngine.StepDuration);
                         if (user.Camera != null) renderer.Camera = user.Camera;
                         audio.Update(user.Camera);
                     }

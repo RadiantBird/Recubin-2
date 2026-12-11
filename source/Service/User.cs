@@ -5,6 +5,9 @@ namespace Recubin;
 
 // User will be removed when the user leaves or got kicked.
 internal class User : Service {
+    private const float MouseRadiansPerPixel = 0.0035f;
+    private const float MinimumOrbitDistance = 3f;
+    private const float MaximumOrbitDistance = 80f;
     private Model? character;
     private Humanoid? humanoid;
     private int humanoidVersion = -1;
@@ -55,7 +58,9 @@ internal class User : Service {
         if (Root != null) humanoid?.Update(this, physics);
     }
 
-    public void receiveContol(IntPtr window, PhysicsEngine physics, float delta) {
+    public void receiveContol(IntPtr window, PhysicsEngine physics, ApplicationInput input, float delta) {
+        Vector2 mouseDelta = input.TakeRightDragDelta();
+        float wheelDelta = input.TakeMouseWheelDelta().Y;
         bool focused = SDL.GetKeyboardFocus() == window;
         ReadOnlySpan<bool> keys = SDL.GetKeyboardState(out _);
         bool jumpDown = focused && keys[(int)SDL.Scancode.Space];
@@ -68,8 +73,12 @@ internal class User : Service {
         Vector2 look = focused ? new(
             (keys[(int)SDL.Scancode.Left] ? 1 : 0) - (keys[(int)SDL.Scancode.Right] ? 1 : 0),
             (keys[(int)SDL.Scancode.Up] ? 1 : 0) - (keys[(int)SDL.Scancode.Down] ? 1 : 0)) : Vector2.Zero;
+        if (!focused) {
+            mouseDelta = Vector2.Zero;
+            wheelDelta = 0;
+        }
 
-        if (UpdateCamera(movement, look, delta) is not { } orbit || Camera is not { } camera ||
+        if (UpdateCamera(movement, look, mouseDelta, wheelDelta, delta) is not { } orbit || Camera is not { } camera ||
             humanoid == null || humanoid.Parent != Character) return;
 
         var (root, up) = orbit;
@@ -91,15 +100,16 @@ internal class User : Service {
         orbitCamera = null;
     }
 
-    internal (Cube Root, Vector3 Up)? UpdateCamera(Vector3 movement, Vector2 look, float delta) {
+    internal (Cube Root, Vector3 Up)? UpdateCamera(Vector3 movement, Vector2 look,
+        Vector2 mouseDelta, float wheelDelta, float delta) {
         var camera = Camera;
         if (camera == null || camera.Mode == CameraMode.Programmable) {
             ResetCameraOrbit();
             return null;
         }
 
-        float yaw = look.X;
-        float pitch = look.Y;
+        float yaw = look.X * camera.RotationSpeed * delta - mouseDelta.X * MouseRadiansPerPixel;
+        float pitch = look.Y * camera.RotationSpeed * delta + mouseDelta.Y * MouseRadiansPerPixel;
         if (camera.Mode == CameraMode.Character && Root is { } root) {
             Vector3 up = GetUpVector(root);
             float upLengthSquared = up.LengthSquared();
@@ -125,7 +135,15 @@ internal class User : Service {
                 orbitOffset = Vector3.Transform(orbitOffset, transport);
             }
             orbitUp = up;
-            orbitOffset = Vector3.Transform(orbitOffset, Quaternion.CreateFromAxisAngle(up, yaw * camera.RotationSpeed * delta));
+            if (wheelDelta != 0) {
+                float distance = orbitOffset.Length();
+                if (float.IsFinite(distance) && distance > 1e-5f) {
+                    float zoomedDistance = Math.Clamp(distance * MathF.Pow(0.9f, wheelDelta),
+                        MinimumOrbitDistance, MaximumOrbitDistance);
+                    orbitOffset *= zoomedDistance / distance;
+                }
+            }
+            orbitOffset = Vector3.Transform(orbitOffset, Quaternion.CreateFromAxisAngle(up, yaw));
             Vector3 right = Vector3.Cross(up, orbitOffset);
             if (right.LengthSquared() <= 1e-8f) {
                 Vector3 reference = MathF.Abs(up.X) < 0.9f ? Vector3.UnitX : Vector3.UnitZ;
@@ -134,7 +152,7 @@ internal class User : Service {
             }
             if (right.LengthSquared() > 1e-8f) {
                 right = Vector3.Normalize(right);
-                var candidate = Vector3.Transform(orbitOffset, Quaternion.CreateFromAxisAngle(right, pitch * camera.RotationSpeed * delta));
+                var candidate = Vector3.Transform(orbitOffset, Quaternion.CreateFromAxisAngle(right, pitch));
                 if (MathF.Abs(Vector3.Dot(Vector3.Normalize(candidate), up)) < 0.995f) orbitOffset = candidate;
             }
             Vector3 position = root.WorldPosition + orbitOffset;
@@ -144,11 +162,12 @@ internal class User : Service {
         }
 
         ResetCameraOrbit();
-        if (yaw != 0 || pitch != 0) camera.Rotate(new Vector3(pitch * camera.RotationSpeed * delta, yaw * camera.RotationSpeed * delta, 0));
+        if (yaw != 0 || pitch != 0) camera.Rotate(new Vector3(pitch, yaw, 0));
         if (movement != Vector3.Zero) {
             movement = Vector3.Normalize(movement);
             camera.Position += Vector3.Transform(movement, camera.CFrame.Rotation) * (camera.MoveSpeed * delta);
         }
+        if (wheelDelta != 0) camera.Position += camera.Direction * (camera.MoveSpeed * wheelDelta);
         return null;
     }
 }

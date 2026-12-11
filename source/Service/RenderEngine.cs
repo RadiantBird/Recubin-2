@@ -78,6 +78,7 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
     private bool sdlInitialized;
     private bool bgfxInitialized;
     private bool drawable;
+    private bool relativeMouseMode;
     private SwapChain swapChain;
     private RendererType rendererType;
     private bool homogeneousDepth;
@@ -181,9 +182,13 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
                 return false;
             }
             bool wasLeftDown = input.IsMouseButtonDown(MouseButton.Left);
+            bool wasRightDown = input.IsMouseButtonDown(MouseButton.Right);
             input.Process(evt, windowId);
+            bool lostFocus = evt.Type == (uint)SDL.EventType.WindowFocusLost && evt.Window.WindowID == windowId;
+            bool isRightDown = input.IsMouseButtonDown(MouseButton.Right);
+            if (wasRightDown != isRightDown || lostFocus) SetRelativeMouseMode(isRightDown && !lostFocus);
             if (guiInput != null) {
-                if (evt.Type == (uint)SDL.EventType.WindowFocusLost && evt.Window.WindowID == windowId) {
+                if (lostFocus) {
                     guiInput.Cancel();
                 } else if (evt.Button.WindowID == windowId && evt.Button.Button == 1 &&
                     (evt.Type == (uint)SDL.EventType.MouseButtonDown || evt.Type == (uint)SDL.EventType.MouseButtonUp) &&
@@ -198,7 +203,8 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
                     SDL.GetWindowSize(window, out logicalWidth, out logicalHeight) && logicalWidth > 0 && logicalHeight > 0) {
                     Vector2 wheel = new(evt.Wheel.X, evt.Wheel.Y);
                     if (evt.Wheel.Direction == SDL.MouseWheelDirection.Flipped) wheel = -wheel;
-                    guiInput.Wheel(wheel, input.MousePosition, new Vector2(logicalWidth, logicalHeight));
+                    if (guiInput.Wheel(wheel, input.MousePosition, new Vector2(logicalWidth, logicalHeight)))
+                        input.ConsumeMouseWheelDelta(wheel);
                 }
             }
         }
@@ -219,6 +225,15 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
             Graphics.Reset(windowResetFlags, &updatedSwapChain);
         }
         return true;
+    }
+
+    private void SetRelativeMouseMode(bool enabled) {
+        if (relativeMouseMode == enabled || window == IntPtr.Zero) return;
+        if (!SDL.SetWindowRelativeMouseMode(window, enabled)) {
+            Console.Error.WriteLine($"Could not {(enabled ? "enable" : "disable")} relative mouse mode: {SDL.GetError()}");
+            return;
+        }
+        relativeMouseMode = enabled;
     }
 
     public void draw() {
@@ -362,6 +377,7 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
         } finally {
             try {
                 if (window != IntPtr.Zero) {
+                    SetRelativeMouseMode(false);
                     SDL.DestroyWindow(window);
                     window = IntPtr.Zero;
                 }

@@ -40,6 +40,9 @@ public interface ITerrainChunkGenerator {
     /// <summary>Optional finite bounds in voxel-cell coordinates. Chunks outside these bounds are empty.</summary>
     VoxelBounds? CellBounds { get; }
 
+    /// <summary>Whether generated chunks may contain fluid. Defaults to true for compatibility.</summary>
+    bool MayGenerateFluid => true;
+
     /// <summary>Enumerates potentially non-empty chunks intersecting the requested chunk-coordinate bounds.</summary>
     IEnumerable<VoxelCoord> EnumerateCandidateChunks(VoxelBounds chunkBounds);
 

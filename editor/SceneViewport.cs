@@ -312,7 +312,7 @@ internal sealed class SceneViewport : Grid, IDisposable {
             ((rollKeys.Contains(PhysicalKey.ArrowLeft) ? 1 : 0) - (rollKeys.Contains(PhysicalKey.ArrowRight) ? 1 : 0));
         cameraUser.UpdateCamera(new Vector3(
             Axis(PhysicalKey.D, PhysicalKey.A), Axis(PhysicalKey.E, PhysicalKey.Q), Axis(PhysicalKey.S, PhysicalKey.W)),
-            new Vector2(horizontalLook, Axis(PhysicalKey.ArrowUp, PhysicalKey.ArrowDown)), delta);
+            new Vector2(horizontalLook, Axis(PhysicalKey.ArrowUp, PhysicalKey.ArrowDown)), Vector2.Zero, 0, delta);
         float roll = (rollKeys.Contains(PhysicalKey.ArrowLeft) ? 1 : 0) -
             (rollKeys.Contains(PhysicalKey.ArrowRight) ? 1 : 0);
         if (roll != 0) camera.Rotate(new Vector3(0, 0, roll * camera.RotationSpeed * delta));
