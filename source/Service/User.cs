@@ -131,7 +131,7 @@ internal class User : Service {
         }
 
         float yaw = look.X * camera.RotationSpeed * delta - mouseDelta.X * MouseRadiansPerPixel;
-        float pitch = look.Y * camera.RotationSpeed * delta + mouseDelta.Y * MouseRadiansPerPixel;
+        float pitch = look.Y * camera.RotationSpeed * delta - mouseDelta.Y * MouseRadiansPerPixel;
         if (camera.Mode == CameraMode.Character && Root is { } root) {
             Vector3 up = GetUpVector(root);
             float upLengthSquared = up.LengthSquared();

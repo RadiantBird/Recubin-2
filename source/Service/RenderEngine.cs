@@ -206,6 +206,7 @@ internal unsafe partial class RenderEngine : Service, IDisposable {
                     if (guiInput.Wheel(wheel, input.MousePosition, new Vector2(logicalWidth, logicalHeight)))
                         input.ConsumeMouseWheelDelta(wheel);
                 }
+                input.PointerOverGui = guiInput.PointerOverGui;
             }
         }
         if (!SDL.GetWindowSizeInPixels(window, out int width, out int height)) {

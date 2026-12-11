@@ -6,12 +6,15 @@ namespace Recubin;
 internal sealed class GuiInput : IDisposable {
     private readonly GuiLayout layout;
     private TextButton? pressed;
+    private TextButton? hovered;
+    internal bool PointerOverGui { get; private set; }
     private ScrollingFrame? dragging;
     private bool draggingVertical;
 
     internal GuiInput(Instance root) => layout = new GuiLayout(root);
 
     internal void PointerButton(bool down, Vector2 position, Vector2 viewport) {
+        UpdateHover(position, viewport);
         var items = layout.GetItems(viewport);
         if (down) {
             for (int i = items.Count - 1; i >= 0; i--) {
@@ -46,6 +49,7 @@ internal sealed class GuiInput : IDisposable {
     }
 
     internal void PointerMove(Vector2 position, Vector2 viewport) {
+        UpdateHover(position, viewport);
         if (dragging == null) return;
         foreach (var item in layout.GetItems(viewport)) {
             if (ReferenceEquals(item.Object, dragging)) {
@@ -53,6 +57,21 @@ internal sealed class GuiInput : IDisposable {
                 break;
             }
         }
+    }
+
+    private void UpdateHover(Vector2 position, Vector2 viewport) {
+        var items = layout.GetItems(viewport);
+        TextButton? next = null;
+        for (int i = items.Count - 1; i >= 0; i--) {
+            if (!items[i].Clip.Contains(position) || !items[i].Bounds.Contains(position)) continue;
+            next = items[i].Object as TextButton;
+            break;
+        }
+        PointerOverGui = next != null;
+        if (ReferenceEquals(hovered, next)) return;
+        hovered?.SetHovered(false);
+        hovered = next;
+        hovered?.SetHovered(true);
     }
 
     internal bool Wheel(Vector2 delta, Vector2 position, Vector2 viewport) {
@@ -90,7 +109,12 @@ internal sealed class GuiInput : IDisposable {
         frame.SetCanvasPosition(offset, viewport);
     }
 
-    internal void Cancel() { pressed = null; dragging = null; }
+    internal void Cancel() {
+        pressed = null;
+        dragging = null;
+        hovered?.SetHovered(false);
+        hovered = null;
+    }
 
     public void Dispose() => layout.Dispose();
 }

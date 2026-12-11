@@ -11,6 +11,7 @@ public class Application : Service {
     public bool IsMouseButtonDown(MouseButton button) => Input.IsMouseButtonDown(button);
 
     public Vector2 MousePosition => Input.MousePosition;
+    public bool IsPointerOverGui => Input.PointerOverGui;
     public Vector2 MouseDelta => Input.MouseDelta;
     public Vector2 MouseWheelDelta => Input.MouseWheelDelta;
 

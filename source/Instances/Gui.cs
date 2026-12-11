@@ -107,6 +107,9 @@ public class TextLabel : GuiText {
 
 public class TextButton : GuiText {
     private readonly List<(SourceExecution? Source, Action Handler)> handlers = new();
+    private readonly List<(SourceExecution? Source, Action Handler)> enteredHandlers = new();
+    private readonly List<(SourceExecution? Source, Action Handler)> leftHandlers = new();
+    private bool hovered;
 
     public event Action Clicked {
         add {
@@ -125,7 +128,48 @@ public class TextButton : GuiText {
         }
     }
 
-    internal void RemoveHandlers(SourceExecution source) => handlers.RemoveAll(item => item.Source == source);
+    public event Action MouseEntered {
+        add => AddHandler(enteredHandlers, value);
+        remove => RemoveHandler(enteredHandlers, value);
+    }
+
+    public event Action MouseLeft {
+        add => AddHandler(leftHandlers, value);
+        remove => RemoveHandler(leftHandlers, value);
+    }
+
+    private void AddHandler(List<(SourceExecution? Source, Action Handler)> target, Action handler) {
+        ArgumentNullException.ThrowIfNull(handler);
+        var source = SynchronizationContext.Current as SourceExecution;
+        source?.Token.ThrowIfCancellationRequested();
+        target.Add((source, handler));
+        source?.TrackButton(this);
+    }
+
+    private static void RemoveHandler(List<(SourceExecution? Source, Action Handler)> target, Action handler) {
+        var source = SynchronizationContext.Current as SourceExecution;
+        int index = target.FindLastIndex(item => item.Source == source && item.Handler == handler);
+        if (index >= 0) target.RemoveAt(index);
+    }
+
+    internal void RemoveHandlers(SourceExecution source) {
+        handlers.RemoveAll(item => item.Source == source);
+        enteredHandlers.RemoveAll(item => item.Source == source);
+        leftHandlers.RemoveAll(item => item.Source == source);
+    }
+
+    internal void SetHovered(bool value) {
+        if (hovered == value) return;
+        hovered = value;
+        foreach (var (source, handler) in (value ? enteredHandlers : leftHandlers).ToArray()) {
+            if (source == null) {
+                try { handler(); }
+                catch (Exception ex) { Console.Error.WriteLine(ex); }
+            } else if (!source.Token.IsCancellationRequested) {
+                source.Invoke(handler);
+            }
+        }
+    }
 
     internal void Activate() {
         foreach (var (source, handler) in handlers.ToArray()) {

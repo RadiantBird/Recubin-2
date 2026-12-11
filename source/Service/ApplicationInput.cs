@@ -14,6 +14,7 @@ internal sealed class ApplicationInput {
     internal readonly Signal<MouseButton> MouseButtonReleased = new();
 
     internal Vector2 MousePosition { get; set; }
+    internal bool PointerOverGui { get; set; }
     internal Vector2 MouseDelta { get; private set; }
     internal Vector2 MouseWheelDelta { get; private set; }
 
