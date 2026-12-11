@@ -3,7 +3,8 @@
         xmlns:editor="using:Recubin.Editor"
         x:Class="Recubin.Editor.EditorWindow"
         Title="Recubin 2 Editor" Width="1160" Height="730" MinWidth="730" MinHeight="420"
-        Background="{DynamicResource Gray}" Foreground="{DynamicResource White}" FontSize="13">
+        Background="{DynamicResource Gray}" Foreground="{DynamicResource White}" FontSize="13"
+        KeyDown="EditorKeyDown">
   <Window.Resources>
     <SolidColorBrush x:Key="Gray">#292F38</SolidColorBrush>
     <SolidColorBrush x:Key="Navy">#35465D</SolidColorBrush>
@@ -105,7 +106,7 @@
         <StackPanel Orientation="Horizontal" Spacing="5" Margin="0,1,12,1">
           <Button x:Name="MoveGizmoButton" Click="MoveGizmoClicked" Content="Move" />
           <Button x:Name="RotateGizmoButton" Click="RotateGizmoClicked" Content="Rotate" />
-          <Button x:Name="ResizeGizmoButton" Click="ResizeGizmoClicked" Content="Resize" ToolTip.Tip="Resize a selected cube from one side" />
+          <Button x:Name="ResizeGizmoButton" Click="ResizeGizmoClicked" Content="Resize" ToolTip.Tip="Resize selected cubes along one axis" />
           <Button x:Name="GizmoSpaceButton" Click="GizmoSpaceClicked" Content="World" MinWidth="56"
                   ToolTip.Tip="Switch between World and Local axes" />
         </StackPanel>
@@ -158,7 +159,8 @@
           </Grid>
         </Border>
         <TreeView x:Name="Explorer" Grid.Row="1" Padding="4" Background="{DynamicResource Gray}"
-                  SelectionMode="Single" SelectionChanged="ExplorerSelectionChanged">
+                  SelectionMode="Multiple" SelectionChanged="ExplorerSelectionChanged"
+                  PointerReleased="ExplorerPointerReleased">
           <TreeView.ItemTemplate>
             <TreeDataTemplate x:DataType="editor:ExplorerEntry" ItemsSource="{Binding Children}">
               <StackPanel Orientation="Horizontal" Spacing="8">

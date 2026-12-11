@@ -4,6 +4,8 @@ using System.Diagnostics;
 using System.Numerics;
 using System.Text;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Markup.Xaml;
@@ -14,6 +16,7 @@ namespace Recubin.Editor;
 
 internal sealed partial class EditorWindow : Window {
     private readonly ObservableCollection<ExplorerEntry> roots = new();
+    private readonly EditorHistory history = new();
     private Recubin.Application? scene;
     private Workspace? workspace;
     private User? previewUser;
@@ -37,20 +40,23 @@ internal sealed partial class EditorWindow : Window {
         Viewport.StatusChanged += text => ViewportStatus.Text = text;
         Viewport.TemplateRequested += CreateTemplateScene;
         Viewport.GuiSelected += selected => {
-            ExplorerEntry? Find(ExplorerEntry entry) {
-                if (entry.Instance == selected) return entry;
-                foreach (var child in entry.Children) {
-                    if (Find(child) is { } found) { entry.IsExpanded = true; return found; }
-                }
-                return null;
-            }
-            if (roots.Count != 0 && Find(roots[0]) is { } entry) Explorer.SelectedItem = entry;
+            if (FindEntry(selected) is { } entry) Explorer.SelectedItem = entry;
         };
+        Viewport.InstanceSelected += SelectFromViewport;
+        Viewport.InstanceRightClicked += (instance, modifiers) => {
+            SelectFromViewport(instance, modifiers);
+            ShowInstanceContextMenu(Viewport);
+        };
+        Viewport.SelectionCleared += _ => Explorer.UnselectAll();
         Viewport.TransformCommitted += () => {
             SetDirty(true);
             Properties.RefreshValues();
         };
+        Viewport.SpatialTransformCommitted += RecordSpatialTransform;
         Properties.Error += SetStatus;
+        Properties.HistoryCommitted += (undo, redo) => history.Record("Edit property",
+            () => { undo(); RefreshAfterHistory(); },
+            () => { redo(); RefreshAfterHistory(); });
         Properties.Edited += owner => {
             SetDirty(true);
             if (roots.Count != 0) roots[0].Refresh();
@@ -344,6 +350,7 @@ internal sealed partial class EditorWindow : Window {
     }
 
     private void ShowScene(Recubin.Application loaded, string? path) {
+        history.Clear();
         var workspaces = loaded.Children.Values.OfType<Workspace>().ToArray();
         workspace = workspaces.Length == 1 ? workspaces[0] : null;
         var sceneUser = loaded.Children.Values.OfType<User>().FirstOrDefault();
@@ -404,11 +411,158 @@ internal sealed partial class EditorWindow : Window {
     }
 
     private void ExplorerSelectionChanged(object? sender, SelectionChangedEventArgs e) {
-        var entry = Explorer.SelectedItem as ExplorerEntry;
-        Viewport.SetGizmoTarget(entry?.Instance as Spatial);
-        Viewport.SetGuiTarget(entry?.Instance as GuiObject);
-        Properties.ShowInstance(scene, entry?.Instance, scenePath);
-        if (entry != null) SetStatus($"{entry.Name}  ·  {entry.ClassName}");
+        var entries = Explorer.SelectedItems.OfType<ExplorerEntry>().ToArray();
+        var primary = Explorer.SelectedItem as ExplorerEntry;
+        if (primary == null || !entries.Contains(primary)) primary = entries.LastOrDefault();
+        Viewport.SetSelection(entries.Select(entry => entry.Instance), primary?.Instance);
+        Viewport.SetGuiTarget(primary?.Instance as GuiObject);
+        Properties.ShowInstance(scene, primary?.Instance, scenePath);
+        if (entries.Length == 1 && primary != null) SetStatus($"{primary.Name}  ·  {primary.ClassName}");
+        else if (entries.Length > 1) SetStatus($"{entries.Length} instances selected.");
+    }
+
+    private ExplorerEntry? FindEntry(Instance instance) {
+        if (roots.Count == 0) return null;
+        ExplorerEntry? Find(ExplorerEntry entry) {
+            if (entry.Instance == instance) return entry;
+            foreach (var child in entry.Children) {
+                if (Find(child) is { } found) { entry.IsExpanded = true; return found; }
+            }
+            return null;
+        }
+        return Find(roots[0]);
+    }
+
+    private void SelectFromViewport(Instance instance, KeyModifiers modifiers) {
+        var selected = Explorer.SelectedItems.OfType<ExplorerEntry>().Select(entry => entry.Instance).ToList();
+        bool control = (modifiers & KeyModifiers.Control) != 0;
+        bool shift = (modifiers & KeyModifiers.Shift) != 0;
+        if (control) {
+            if (selected.Contains(instance)) selected.Remove(instance);
+            else selected.Add(instance);
+        } else if (shift) {
+            if (!selected.Contains(instance)) selected.Add(instance);
+        } else if (!selected.Contains(instance)) {
+            selected.Clear();
+            selected.Add(instance);
+        }
+        SetExplorerSelection(selected, selected.Contains(instance) ? instance : selected.LastOrDefault());
+    }
+
+    private void SetExplorerSelection(IEnumerable<Instance> instances, Instance? primary) {
+        var entries = instances.Distinct().Select(FindEntry).Where(entry => entry != null).Cast<ExplorerEntry>().ToList();
+        if (primary != null && FindEntry(primary) is { } primaryEntry) {
+            entries.Remove(primaryEntry);
+            entries.Add(primaryEntry);
+        }
+        Explorer.SelectedItems.Clear();
+        foreach (var entry in entries) Explorer.SelectedItems.Add(entry);
+        if (entries.Count == 0) Explorer.UnselectAll();
+    }
+
+    private void ExplorerPointerReleased(object? sender, PointerReleasedEventArgs e) {
+        if (e.InitialPressMouseButton != Avalonia.Input.MouseButton.Right) return;
+        for (Control? current = e.Source as Control; current != null && current != Explorer; current = current.Parent as Control) {
+            if (current is not TreeViewItem { DataContext: ExplorerEntry entry }) continue;
+            if (!Explorer.SelectedItems.Contains(entry)) SetExplorerSelection([entry.Instance], entry.Instance);
+            ShowInstanceContextMenu(Explorer);
+            e.Handled = true;
+            return;
+        }
+    }
+
+    private void ShowInstanceContextMenu(Control target) {
+        var menu = new ContextMenu { Placement = PlacementMode.Pointer, PlacementTarget = target };
+        var add = new MenuItem { Header = "Add Instance", IsEnabled = Explorer.SelectedItems.Count == 1 };
+        add.Click += AddInstanceClicked;
+        var frame = new MenuItem { Header = "Frame Selection" };
+        frame.Click += (_, _) => FrameSelectedInstances();
+        var delete = new MenuItem { Header = "Delete", IsEnabled = Explorer.SelectedItems.Count > 0 };
+        delete.Click += DeleteSelectedClicked;
+        menu.Items.Add(add);
+        menu.Items.Add(frame);
+        menu.Items.Add(new Separator());
+        menu.Items.Add(delete);
+        menu.Open(target);
+    }
+
+    private void DeleteSelectedClicked(object? sender, RoutedEventArgs e) => DeleteSelectedInstances();
+
+    private void DeleteSelectedInstances() {
+        var selected = Explorer.SelectedItems.OfType<ExplorerEntry>().Select(entry => entry.Instance).Distinct().ToArray();
+        if (selected.Length == 0 || scene == null) return;
+        if (selected.Contains(scene)) {
+            SetStatus("The Application root cannot be deleted.");
+            return;
+        }
+        var rootsToDelete = selected.Where(instance => !selected.Any(parent => parent != instance && IsDescendant(instance, parent))).ToArray();
+        var removed = rootsToDelete.Select(instance => (Instance: instance, Parent: instance.Parent!)).ToArray();
+        foreach (var item in removed) item.Instance.Parent = null;
+        history.Record("Delete instances",
+            () => {
+                foreach (var item in removed) item.Instance.Parent = item.Parent;
+                RefreshAfterHistory();
+                SetExplorerSelection(removed.Select(item => item.Instance), removed[^1].Instance);
+            },
+            () => {
+                foreach (var item in removed) item.Instance.Parent = null;
+                RefreshAfterHistory();
+                Explorer.UnselectAll();
+            });
+        RefreshAfterHistory();
+        Explorer.UnselectAll();
+        SetStatus($"Deleted {rootsToDelete.Length} instance{(rootsToDelete.Length == 1 ? "" : "s")}.");
+    }
+
+    private static bool IsDescendant(Instance instance, Instance ancestor) {
+        for (var parent = instance.Parent; parent != null; parent = parent.Parent) if (parent == ancestor) return true;
+        return false;
+    }
+
+    private void EditorKeyDown(object? sender, KeyEventArgs e) {
+        if (e.Handled || e.Source is TextBox or NumericUpDown) return;
+        bool control = (e.KeyModifiers & KeyModifiers.Control) != 0;
+        bool shift = (e.KeyModifiers & KeyModifiers.Shift) != 0;
+        if (control && (e.KeyModifiers & (KeyModifiers.Alt | KeyModifiers.Meta)) == 0 && e.Key == Avalonia.Input.Key.Z) {
+            string? action = shift ? history.Redo() : history.Undo();
+            if (action != null) SetStatus($"{(shift ? "Redid" : "Undid")} {action}.");
+            e.Handled = true;
+            return;
+        }
+        if ((e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Alt | KeyModifiers.Meta)) != 0) return;
+        if (e.Key == Avalonia.Input.Key.Back) {
+            DeleteSelectedInstances();
+            e.Handled = true;
+        } else if (e.Key == Avalonia.Input.Key.F) {
+            FrameSelectedInstances();
+            e.Handled = true;
+        }
+    }
+
+    private void RecordSpatialTransform(SpatialTransformSnapshot before, SpatialTransformSnapshot after) {
+        history.Record("Transform",
+            () => ApplyHistoryTransform(before),
+            () => ApplyHistoryTransform(after));
+    }
+
+    private void ApplyHistoryTransform(SpatialTransformSnapshot snapshot) {
+        snapshot.Apply();
+        if (snapshot.Targets.Any(target => target is Camera)) UpdatePreview();
+        RefreshAfterHistory();
+    }
+
+    private void RefreshAfterHistory() {
+        if (scene != null && roots.Count != 0) roots[0].Refresh();
+        if (Explorer.SelectedItems.OfType<ExplorerEntry>().Any(entry => entry.Instance is Camera)) UpdatePreview();
+        Properties.RefreshValues();
+        SetDirty(true);
+        Viewport.RequestFrame();
+    }
+
+    private void FrameSelectedInstances() {
+        var selected = Explorer.SelectedItems.OfType<ExplorerEntry>().Select(entry => entry.Instance).ToArray();
+        if (selected.Length > 0) FrameInstances(selected);
+        else if (workspace != null) FrameInstance(workspace);
     }
 
     private void MoveGizmoClicked(object? sender, RoutedEventArgs e) => SetGizmoMode(GizmoMode.Move);
@@ -418,8 +572,8 @@ internal sealed partial class EditorWindow : Window {
     private void SetGizmoMode(GizmoMode mode) {
         gizmoMode = mode;
         ApplyGizmoSettings();
-        if (mode == GizmoMode.Resize && Explorer.SelectedItem is ExplorerEntry entry &&
-            !GizmoTransform.CanResize(entry.Instance as Spatial)) {
+        if (mode == GizmoMode.Resize && !Explorer.SelectedItems.OfType<ExplorerEntry>()
+            .Any(entry => GizmoTransform.CanResize(entry.Instance as Spatial))) {
             SetStatus("Select an instance with a positive Size to resize it.");
         }
     }
@@ -444,8 +598,7 @@ internal sealed partial class EditorWindow : Window {
     }
 
     private void FrameClicked(object? sender, RoutedEventArgs e) {
-        if (Explorer.SelectedItem is ExplorerEntry entry) FrameInstance(entry.Instance);
-        else if (workspace != null) FrameInstance(workspace);
+        FrameSelectedInstances();
     }
 
     private void UpdatePreview() {
@@ -465,8 +618,11 @@ internal sealed partial class EditorWindow : Window {
         previewUser.ResetCameraOrbit();
     }
 
-    private void FrameInstance(Instance instance) {
+    private void FrameInstance(Instance instance) => FrameInstances([instance]);
+
+    private void FrameInstances(IEnumerable<Instance> instances) {
         if (previewUser is not { Camera: { } camera } user) return;
+        Instance[] targets = instances.ToArray();
         Vector3 min = new(float.PositiveInfinity), max = new(float.NegativeInfinity);
         void Measure(Instance node) {
             if (node is BaseCube cube) {
@@ -476,8 +632,9 @@ internal sealed partial class EditorWindow : Window {
             }
             foreach (var child in node.Children.Values) Measure(child);
         }
-        Measure(instance);
-        var center = float.IsFinite(min.X) ? (min + max) * 0.5f : (instance as Spatial)?.WorldPosition ?? Vector3.Zero;
+        foreach (var instance in targets) Measure(instance);
+        var fallback = targets.OfType<Spatial>().FirstOrDefault()?.WorldPosition ?? Vector3.Zero;
+        var center = float.IsFinite(min.X) ? (min + max) * 0.5f : fallback;
         float distance = float.IsFinite(min.X) ? Math.Max(4, Vector3.Distance(min, max) * 1.1f) : 5;
         var offset = Vector3.Normalize(new Vector3(1, 0.65f, 1)) * distance;
         var view = Matrix4x4.CreateLookAt(center + offset, center, Vector3.UnitY);

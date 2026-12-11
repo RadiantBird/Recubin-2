@@ -31,6 +31,9 @@ internal sealed class SceneViewport : Grid, IDisposable {
     private readonly DispatcherTimer inputTimer;
     private readonly HashSet<PhysicalKey> heldKeys = new();
     private readonly HashSet<PhysicalKey> rollKeys = new();
+    private Instance[] selection = [];
+    private SelectionMove? selectionMove;
+    private IPointer? selectionMovePointer;
     private long inputTick;
     private User? cameraUser;
     private GpuViewport? gpu;
@@ -50,8 +53,33 @@ internal sealed class SceneViewport : Grid, IDisposable {
     internal bool ForceCpu { get; set; }
     internal event Action<string>? StatusChanged;
     internal event Action? TransformCommitted;
+    internal event Action<SpatialTransformSnapshot, SpatialTransformSnapshot>? SpatialTransformCommitted;
     internal event Action<GuiObject>? GuiSelected;
+    internal event Action<Instance, KeyModifiers>? InstanceSelected;
+    internal event Action<Instance, KeyModifiers>? InstanceRightClicked;
+    internal event Action<KeyModifiers>? SelectionCleared;
     internal event Action? TemplateRequested;
+
+    private sealed class SelectionMove(Spatial[] targets, Vector3 startPoint, Vector3 planePoint, Vector3 planeNormal) {
+        internal Spatial[] Targets { get; } = targets;
+        internal SpatialTransformSnapshot Before { get; } = SpatialTransformSnapshot.Capture(targets);
+        internal CFrame[] StartFrames { get; } = targets.Select(target => target.WorldCFrame).ToArray();
+        internal Vector3 StartPoint { get; } = startPoint;
+        internal Vector3 PlanePoint { get; } = planePoint;
+        internal Vector3 PlaneNormal { get; } = planeNormal;
+        internal void Update(Vector3 position) {
+            Vector3 delta = position - StartPoint;
+            for (int index = 0; index < Targets.Length; index++) {
+                var frame = StartFrames[index];
+                frame.Position += delta;
+                Targets[index].WorldCFrame = frame;
+            }
+        }
+
+        internal void Restore() {
+            for (int index = 0; index < Targets.Length; index++) Targets[index].WorldCFrame = StartFrames[index];
+        }
+    }
 
     public SceneViewport() {
         Focusable = true;
@@ -142,10 +170,18 @@ internal sealed class SceneViewport : Grid, IDisposable {
     }
 
     internal void SetGizmoTarget(Spatial? target) {
-        if (ReferenceEquals(gizmo.Target, target)) return;
+        if (ReferenceEquals(gizmo.Target, target) && (target == null ? gizmo.Targets.Length == 0 : gizmo.Targets.Length == 1)) return;
         CancelGizmo();
-        gizmo.Target = target;
+        gizmo.SetTargets(target == null ? [] : [target], target);
         gizmo.ClearHover();
+    }
+
+    internal void SetSelection(IEnumerable<Instance> instances, Instance? primary) {
+        selection = instances.Distinct().ToArray();
+        CancelGizmo();
+        Spatial[] spatialTargets = selection.OfType<Spatial>().ToArray();
+        gizmo.SetTargets(spatialTargets, primary as Spatial ?? spatialTargets.LastOrDefault());
+        RequestFrame();
     }
 
     internal void SetGuiTarget(GuiObject? target) => gui.SetTarget(target);
@@ -180,6 +216,24 @@ internal sealed class SceneViewport : Grid, IDisposable {
             gizmoPointer = e.Pointer;
             e.Pointer.Capture(this);
             e.Handled = true;
+            return;
+        }
+        if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) {
+            var point = e.GetPosition(this);
+            var hit = PickInstance(point);
+            bool modified = (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Shift)) != 0;
+            if (hit != null) {
+                bool alreadySelected = selection.Any(item => Contains(item, hit));
+                if (!alreadySelected || modified) InstanceSelected?.Invoke(hit, e.KeyModifiers);
+                if (!modified && BeginSelectionMove(hit, point)) {
+                    selectionMovePointer = e.Pointer;
+                    e.Pointer.Capture(this);
+                }
+                e.Handled = true;
+            } else if (!modified) {
+                SelectionCleared?.Invoke(e.KeyModifiers);
+                e.Handled = true;
+            }
         }
     }
 
@@ -190,6 +244,9 @@ internal sealed class SceneViewport : Grid, IDisposable {
             e.Handled = true;
         } else if (gizmoPointer == e.Pointer) {
             if (gizmo.UpdateDrag(e.GetPosition(this))) RequestFrame();
+            e.Handled = true;
+        } else if (selectionMovePointer == e.Pointer) {
+            if (UpdateSelectionMove(e.GetPosition(this))) RequestFrame();
             e.Handled = true;
         } else {
             gizmo.Hover(e.GetPosition(this));
@@ -203,6 +260,12 @@ internal sealed class SceneViewport : Grid, IDisposable {
 
     protected override void OnPointerReleased(PointerReleasedEventArgs e) {
         base.OnPointerReleased(e);
+        if (active && workspace != null && e.InitialPressMouseButton == Avalonia.Input.MouseButton.Right) {
+            if (PickInstance(e.GetPosition(this)) is { } rightClicked)
+                InstanceRightClicked?.Invoke(rightClicked, e.KeyModifiers);
+            e.Handled = true;
+            return;
+        }
         if (guiPointer == e.Pointer && e.InitialPressMouseButton == Avalonia.Input.MouseButton.Left) {
             gui.UpdateDrag(e.GetPosition(this));
             bool guiChanged = gui.HasChanges;
@@ -211,22 +274,40 @@ internal sealed class SceneViewport : Grid, IDisposable {
             e.Handled = true;
             return;
         }
+        if (selectionMovePointer == e.Pointer && e.InitialPressMouseButton == Avalonia.Input.MouseButton.Left) {
+            UpdateSelectionMove(e.GetPosition(this));
+            var before = selectionMove?.Before;
+            var after = selectionMove == null ? null : SpatialTransformSnapshot.Capture(selectionMove.Targets);
+            FinishSelectionMove(cancel: false);
+            if (before != null && after != null && !before.Matches(after)) {
+                SpatialTransformCommitted?.Invoke(before, after);
+                TransformCommitted?.Invoke();
+            }
+            e.Handled = true;
+            return;
+        }
         if (gizmoPointer != e.Pointer || e.InitialPressMouseButton != Avalonia.Input.MouseButton.Left) return;
         gizmo.UpdateDrag(e.GetPosition(this));
         bool changed = gizmo.HasTransformChange;
+        var gizmoBefore = gizmo.StartSnapshot;
+        var gizmoAfter = gizmoBefore == null ? null : SpatialTransformSnapshot.Capture(gizmoBefore.Targets);
         FinishGizmo(cancel: false);
-        if (changed) TransformCommitted?.Invoke();
+        if (changed) {
+            if (gizmoBefore != null && gizmoAfter != null) SpatialTransformCommitted?.Invoke(gizmoBefore, gizmoAfter);
+            TransformCommitted?.Invoke();
+        }
         e.Handled = true;
     }
 
     protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e) {
         base.OnPointerCaptureLost(e);
-        if (gizmoPointer == e.Pointer || guiPointer == e.Pointer) CancelGizmo();
+        if (gizmoPointer == e.Pointer || guiPointer == e.Pointer || selectionMovePointer == e.Pointer) CancelGizmo();
     }
 
     internal void CancelGizmo() {
         FinishGui(cancel: true);
         FinishGizmo(cancel: true);
+        FinishSelectionMove(cancel: true);
     }
 
     private void FinishGui(bool cancel) {
@@ -246,9 +327,86 @@ internal sealed class SceneViewport : Grid, IDisposable {
         RequestFrame();
     }
 
+    private bool BeginSelectionMove(Instance hit, Point point) {
+        if (camera == null || workspace == null || !TryGetRay(point, out var origin, out var direction) ||
+            workspace.Raycast(origin, direction * 100, CubeRaycastParams()) is not { } result) return false;
+        Spatial[] selectedSpatial = selection.OfType<Spatial>().ToArray();
+        Spatial[] targets = selectedSpatial
+            .Where(target => !selectedSpatial.Any(parent => parent != target && Contains(parent, target)))
+            .ToArray();
+        if (targets.Length == 0 || !targets.Any(target => Contains(target, hit))) return false;
+        Vector3 normal = camera.Direction;
+        if (!IsFinite(normal) || normal.LengthSquared() < 1e-8f) return false;
+        normal = Vector3.Normalize(normal);
+        selectionMove = new SelectionMove(targets, result.Position, result.Position, normal);
+        return true;
+    }
+
+    private bool UpdateSelectionMove(Point point) {
+        if (selectionMove is not { } drag || !TryGetRay(point, out var origin, out var direction)) return false;
+        float denominator = Vector3.Dot(direction, drag.PlaneNormal);
+        if (MathF.Abs(denominator) < 1e-6f) return false;
+        float distance = Vector3.Dot(drag.PlanePoint - origin, drag.PlaneNormal) / denominator;
+        if (!float.IsFinite(distance) || distance < 0) return false;
+        drag.Update(origin + direction * distance);
+        return true;
+    }
+
+    private void FinishSelectionMove(bool cancel) {
+        if (selectionMove == null) return;
+        if (cancel) selectionMove.Restore();
+        selectionMove = null;
+        var pointer = selectionMovePointer;
+        selectionMovePointer = null;
+        if (pointer?.Captured == this) pointer.Capture(null);
+        RequestFrame();
+    }
+
+    private Instance? PickInstance(Point point) {
+        if (workspace == null || !TryGetRay(point, out var origin, out var direction)) return null;
+        return workspace.Raycast(origin, direction * 100, CubeRaycastParams())?.Instance;
+    }
+
+    private RaycastParams CubeRaycastParams() {
+        var cubes = new List<Instance>();
+        void Collect(Instance node) {
+            if (node is BaseCube cube && cube.Transparency < 1) cubes.Add(cube);
+            foreach (Instance child in node.Children.Values) Collect(child);
+        }
+        if (workspace != null) Collect(workspace);
+        return new RaycastParams { Include = cubes, IgnoreLiquids = true };
+    }
+
+    private bool TryGetRay(Point point, out Vector3 origin, out Vector3 direction) {
+        origin = direction = default;
+        if (camera == null || Bounds.Width < 1 || Bounds.Height < 1) return false;
+        camera.UpdateMatrices((float)(Bounds.Width / Bounds.Height));
+        if (!Matrix4x4.Invert(camera.View * camera.Projection, out var inverse)) return false;
+        float x = (float)(2 * point.X / Bounds.Width - 1);
+        float y = (float)(1 - 2 * point.Y / Bounds.Height);
+        Vector4 near = Vector4.Transform(new Vector4(x, y, 0, 1), inverse);
+        Vector4 far = Vector4.Transform(new Vector4(x, y, 1, 1), inverse);
+        if (!float.IsFinite(near.W) || !float.IsFinite(far.W) || MathF.Abs(near.W) < 1e-7f || MathF.Abs(far.W) < 1e-7f) return false;
+        Vector3 nearPoint = new(near.X / near.W, near.Y / near.W, near.Z / near.W);
+        Vector3 farPoint = new(far.X / far.W, far.Y / far.W, far.Z / far.W);
+        Vector3 delta = farPoint - nearPoint;
+        if (!IsFinite(delta) || delta.LengthSquared() < 1e-8f) return false;
+        origin = camera.WorldPosition;
+        direction = Vector3.Normalize(delta);
+        return IsFinite(origin);
+    }
+
+    private static bool IsFinite(Vector3 value) =>
+        float.IsFinite(value.X) && float.IsFinite(value.Y) && float.IsFinite(value.Z);
+
+    private static bool Contains(Instance ancestor, Instance instance) {
+        for (Instance? node = instance; node != null; node = node.Parent) if (node == ancestor) return true;
+        return false;
+    }
+
     protected override void OnKeyDown(KeyEventArgs e) {
         base.OnKeyDown(e);
-        if (gizmo.IsDragging || gui.IsDragging) {
+        if (gizmo.IsDragging || gui.IsDragging || selectionMove != null) {
             if (e.Key == Avalonia.Input.Key.Escape) CancelGizmo();
             e.Handled = true;
             return;

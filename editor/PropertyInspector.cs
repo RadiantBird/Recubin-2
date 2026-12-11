@@ -13,6 +13,7 @@ internal sealed class PropertyInspector : ScrollViewer {
     private readonly List<Action> refresh = new();
 
     internal event Action<Instance>? Edited;
+    internal event Action<Action, Action>? HistoryCommitted;
     internal event Action<string>? Error;
 
     protected override Type StyleKeyOverride => typeof(ScrollViewer);
@@ -65,8 +66,12 @@ internal sealed class PropertyInspector : ScrollViewer {
                 Sync();
                 checkbox.IsCheckedChanged += (_, _) => {
                     bool value = checkbox.IsChecked == true;
-                    if (value == (((YamlScalarNode)definition.Write(instance)).Value == "true")) return;
-                    FileManager.EditProperty(root, instance, name, definition, new YamlScalarNode(value ? "true" : "false"));
+                    bool before = ((YamlScalarNode)definition.Write(instance)).Value == "true";
+                    if (value == before) return;
+                    void Apply(bool next) => FileManager.EditProperty(root, instance, name, definition,
+                        new YamlScalarNode(next ? "true" : "false"));
+                    Apply(value);
+                    HistoryCommitted?.Invoke(() => Apply(before), () => Apply(value));
                     Edited?.Invoke(instance);
                 };
                 refresh.Add(Sync);
@@ -110,8 +115,11 @@ internal sealed class PropertyInspector : ScrollViewer {
         void Commit() {
             if (input.Text == read()) return;
             try {
-                write(input.Text ?? "");
+                string before = read();
+                string after = input.Text ?? "";
+                write(after);
                 Sync();
+                if (before != read()) HistoryCommitted?.Invoke(() => write(before), () => write(after));
                 Edited?.Invoke(owner);
             }
             catch (Exception ex) when (ex is YamlException or InvalidDataException or ArgumentException or InvalidOperationException) {

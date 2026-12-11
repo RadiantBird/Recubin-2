@@ -23,7 +23,10 @@ internal sealed class GizmoOverlay : Control {
 
     private Handle? hovered;
     private Drag? drag;
+    private Spatial[] targets = [];
     internal Spatial? Target { get; set; }
+    internal Spatial[] Targets => targets;
+    internal SpatialTransformSnapshot? StartSnapshot => drag?.Before;
     internal Camera? Camera { get; set; }
     internal GizmoSettings Settings { get; set; } = new(GizmoMode.Move, false, 1);
     internal bool IsDragging => drag != null;
@@ -31,6 +34,13 @@ internal sealed class GizmoOverlay : Control {
 
     private readonly record struct Handle(int Axis, int Sign);
     private readonly record struct Segment(Handle Handle, Point From, Point To, bool Tip);
+
+    internal void SetTargets(IEnumerable<Spatial> values, Spatial? primary) {
+        targets = values.Distinct().ToArray();
+        Target = primary;
+        CancelDrag();
+        ClearHover();
+    }
 
     public override void Render(DrawingContext context) {
         base.Render(context);
@@ -90,7 +100,7 @@ internal sealed class GizmoOverlay : Control {
     internal bool Begin(Point point) {
         if (drag != null || Target is not { } target || !TryProjection(out var projection)) return false;
         if (Hit(point, Geometry(projection)) is not { } segment) return false;
-        drag = new Drag(target, Settings, segment, projection, point);
+        drag = new Drag(target, targets, Settings, segment, projection, point, Pivot(targets, target));
         hovered = null;
         InvalidateVisual();
         return true;
@@ -106,10 +116,15 @@ internal sealed class GizmoOverlay : Control {
         return true;
     }
 
+    private void CancelDrag() {
+        if (drag == null) return;
+        End(cancel: true);
+    }
+
     private bool TryProjection(out Projection projection) {
         projection = default;
         if (Target == null || Camera == null || Bounds.Width < 1 || Bounds.Height < 1) return false;
-        if (Settings.Mode == GizmoMode.Resize && !GizmoTransform.CanResize(Target)) return false;
+        if (Settings.Mode == GizmoMode.Resize && !targets.Any(GizmoTransform.CanResize)) return false;
         Camera.UpdateMatrices((float)(Bounds.Width / Bounds.Height));
         var viewProjection = Camera.View * Camera.Projection;
         if (!Matrix4x4.Invert(viewProjection, out var inverse)) return false;
@@ -120,7 +135,7 @@ internal sealed class GizmoOverlay : Control {
     private List<Segment> Geometry(Projection projection) {
         var segments = new List<Segment>();
         var pose = Target!.WorldCFrame;
-        var pivot = pose.Position;
+        var pivot = Pivot(targets, Target);
         if (!projection.Project(pivot, out var center, out float depth)) return segments;
         float reach = projection.WorldLength(depth, HandleReach);
         for (int i = 0; i < 3; i++) {
@@ -140,9 +155,8 @@ internal sealed class GizmoOverlay : Control {
 
             float offset = reach;
             if (Settings.Mode == GizmoMode.Resize) {
-                var size = ((BaseCube)Target).Size;
-                var projections = Vector3.Abs(Vector3.Transform(direction, Quaternion.Conjugate(pose.Rotation)));
-                offset = Vector3.Dot(size, projections) * 0.5f + projection.WorldLength(depth, 10);
+                AxisBounds(targets, pivot, direction, out float minimum, out float maximum);
+                offset = MathF.Max(MathF.Abs(minimum), MathF.Abs(maximum)) + projection.WorldLength(depth, 10);
             }
             for (int sign = -1; sign <= 1; sign += 2) {
                 if (!projection.Project(pivot + direction * (offset * sign), out var tip, out _)) continue;
@@ -155,6 +169,27 @@ internal sealed class GizmoOverlay : Control {
             }
         }
         return segments;
+    }
+
+    private static Vector3 Pivot(IEnumerable<Spatial> targets, Spatial fallback) {
+        Spatial[] values = targets.ToArray();
+        return values.Length == 0 ? fallback.WorldPosition : values.Aggregate(Vector3.Zero, (sum, item) => sum + item.WorldPosition) / values.Length;
+    }
+
+    private static void AxisBounds(IEnumerable<Spatial> targets, Vector3 pivot, Vector3 axis, out float minimum, out float maximum) {
+        minimum = float.PositiveInfinity;
+        maximum = float.NegativeInfinity;
+        foreach (var target in targets) {
+            float center = Vector3.Dot(target.WorldPosition - pivot, axis);
+            float extent = 0;
+            if (target is BaseCube cube) {
+                Vector3 axes = Vector3.Abs(Vector3.Transform(axis, Quaternion.Conjugate(target.WorldCFrame.Rotation)));
+                extent = Vector3.Dot(cube.Size, axes) * 0.5f;
+            }
+            minimum = MathF.Min(minimum, center - extent);
+            maximum = MathF.Max(maximum, center + extent);
+        }
+        if (!float.IsFinite(minimum)) minimum = maximum = 0;
     }
 
     private static Vector Difference(Point a, Point b) => new(a.X - b.X, a.Y - b.Y);
@@ -201,42 +236,38 @@ internal sealed class GizmoOverlay : Control {
     }
 
     private sealed class Drag {
-        private readonly Spatial target;
-        private readonly CFrame start;
-        private readonly Vector3 startSize;
+        private readonly Spatial primary;
+        private readonly Spatial[] targets;
         private readonly GizmoSettings settings;
         private readonly Projection projection;
         private readonly Point startPoint;
         private readonly Vector screenDirection;
         private readonly float screenSensitivity;
-        private readonly Vector3 direction;
+        private readonly Vector3 axisDirection;
+        private readonly Vector3 pivot;
         private readonly bool useRay;
         private readonly float startAxisDistance;
         private Vector3 lastRadial;
         private float accumulatedAngle;
 
         internal Handle Handle { get; }
+        internal SpatialTransformSnapshot Before { get; }
 
-        internal bool HasChanges {
-            get {
-                var pose = target.WorldCFrame;
-                return pose.Position != start.Position || pose.Rotation != start.Rotation ||
-                    (settings.Mode == GizmoMode.Resize && target is BaseCube cube && cube.Size != startSize);
-            }
-        }
+        internal bool HasChanges => !Before.Matches(SpatialTransformSnapshot.Capture(targets));
 
-        internal Drag(Spatial target, GizmoSettings settings, Segment segment, Projection projection, Point point) {
-            this.target = target;
+        internal Drag(Spatial primary, Spatial[] targets, GizmoSettings settings, Segment segment, Projection projection, Point point, Vector3 pivot) {
+            this.primary = primary;
+            this.targets = targets.Length == 0 ? [primary] : targets;
             this.settings = settings;
             this.projection = projection;
+            this.pivot = pivot;
             Handle = segment.Handle;
             startPoint = point;
-            start = target.WorldCFrame;
-            startSize = target is BaseCube cube ? cube.Size : Vector3.Zero;
-            direction = GizmoTransform.Direction(start, Handle.Axis, settings.LocalAxes) * Handle.Sign;
+            Before = SpatialTransformSnapshot.Capture(this.targets);
+            axisDirection = GizmoTransform.Direction(primary.WorldCFrame, Handle.Axis, settings.LocalAxes);
             var edge = Difference(segment.To, segment.From);
             screenDirection = edge * (1 / edge.Length);
-            projection.Project(start.Position, out _, out float depth);
+            projection.Project(pivot, out _, out float depth);
             if (settings.Mode == GizmoMode.Rotate) {
                 screenSensitivity = (float)(360 / (RingSteps * Math.Max(1, edge.Length)));
                 useRay = TryRadial(point, out lastRadial);
@@ -253,7 +284,7 @@ internal sealed class GizmoOverlay : Control {
                 delta = (float)(displacement.X * screenDirection.X + displacement.Y * screenDirection.Y) * screenSensitivity;
             } else if (settings.Mode == GizmoMode.Rotate) {
                 if (!TryRadial(point, out var current)) return false;
-                float sin = Vector3.Dot(direction, Vector3.Cross(lastRadial, current));
+                float sin = Vector3.Dot(axisDirection, Vector3.Cross(lastRadial, current));
                 float cos = Vector3.Dot(lastRadial, current);
                 accumulatedAngle += MathF.Atan2(sin, cos);
                 lastRadial = current;
@@ -263,32 +294,99 @@ internal sealed class GizmoOverlay : Control {
                 delta = distance - startAxisDistance;
             }
 
-            var (pose, size) = GizmoTransform.Apply(start, startSize, settings, Handle.Axis, Handle.Sign, delta);
-            if (!float.IsFinite(pose.Position.LengthSquared()) || !float.IsFinite(size.LengthSquared())) return false;
-            if (settings.Mode == GizmoMode.Resize && target is BaseCube cube) cube.Size = size;
-            target.WorldCFrame = pose;
-            return true;
+            if (!float.IsFinite(delta)) return false;
+            switch (settings.Mode) {
+                case GizmoMode.Move: {
+                    float distance = GizmoTransform.Snap(delta, settings.SnapStep) * Handle.Sign;
+                    Vector3 offset = axisDirection * distance;
+                    foreach (var state in Before.States) {
+                        var frame = state.WorldCFrame;
+                        frame.Position += offset;
+                        state.Target.WorldCFrame = frame;
+                    }
+                    return true;
+                }
+                case GizmoMode.Rotate: {
+                    float degrees = GizmoTransform.Snap(delta, settings.SnapStep);
+                    float radians = (degrees % 360f) * (MathF.PI / 180f);
+                    var rotation = Quaternion.CreateFromAxisAngle(axisDirection, radians);
+                    foreach (var state in Before.States) {
+                        var frame = state.WorldCFrame;
+                        frame.Position = pivot + Vector3.Transform(frame.Position - pivot, rotation);
+                        frame.Rotation = rotation * frame.Rotation;
+                        state.Target.WorldCFrame = frame;
+                    }
+                    return true;
+                }
+                case GizmoMode.Resize:
+                    return Resize(delta);
+                default:
+                    return false;
+            }
         }
 
         internal void Restore() {
-            if (settings.Mode == GizmoMode.Resize && target is BaseCube cube) cube.Size = startSize;
-            target.WorldCFrame = start;
+            Before.Apply();
+        }
+
+        private bool Resize(float rawDelta) {
+            float delta = GizmoTransform.Snap(rawDelta, settings.SnapStep);
+            AxisBounds(targets, pivot, axisDirection, out float minimum, out float maximum);
+            float span = maximum - minimum;
+            if (!float.IsFinite(span) || span < GizmoTransform.MinimumSize) return false;
+            float resizedSpan = MathF.Max(GizmoTransform.MinimumSize, span + delta);
+            float factor = resizedSpan / span;
+            if (!float.IsFinite(factor) || factor <= 0) return false;
+            float anchor = Handle.Sign > 0 ? minimum : maximum;
+
+            var sizes = new List<(BaseCube Cube, Vector3 Size)>();
+            foreach (var state in Before.States) {
+                if (state.Target is not BaseCube cube || state.Size is not { } startSize) continue;
+                Vector3 weights;
+                if (settings.LocalAxes) {
+                    weights = Handle.Axis switch {
+                        0 => Vector3.UnitX,
+                        1 => Vector3.UnitY,
+                        _ => Vector3.UnitZ
+                    };
+                } else {
+                    Vector3 aligned = Vector3.Abs(Vector3.Transform(axisDirection, Quaternion.Conjugate(state.WorldCFrame.Rotation)));
+                    float total = aligned.X + aligned.Y + aligned.Z;
+                    weights = total > 1e-6f ? aligned / total : Vector3.Zero;
+                }
+                var size = startSize * (Vector3.One + weights * (factor - 1));
+                if (!float.IsFinite(size.X) || !float.IsFinite(size.Y) || !float.IsFinite(size.Z)) return false;
+                size = Vector3.Max(size, new Vector3(GizmoTransform.MinimumSize));
+                sizes.Add((cube, size));
+            }
+            if (sizes.Count == 0) return false;
+
+            foreach (var (cube, size) in sizes) cube.Size = size;
+            foreach (var state in Before.States) {
+                var frame = state.WorldCFrame;
+                float coordinate = Vector3.Dot(frame.Position - pivot, axisDirection);
+                float scaledCoordinate = anchor + (coordinate - anchor) * factor;
+                frame.Position += axisDirection * (scaledCoordinate - coordinate);
+                state.Target.WorldCFrame = frame;
+            }
+            return true;
         }
 
         private bool TryAxisDistance(Point point, out float distance) {
             var ray = projection.Ray(point);
+            var direction = axisDirection * Handle.Sign;
             float alignment = Vector3.Dot(direction, ray.Direction);
             float denominator = 1 - alignment * alignment;
-            var offset = ray.Origin - start.Position;
+            var offset = ray.Origin - pivot;
             distance = (Vector3.Dot(direction, offset) - alignment * Vector3.Dot(ray.Direction, offset)) / denominator;
             return denominator >= 0.025f && float.IsFinite(distance);
         }
 
         private bool TryRadial(Point point, out Vector3 radial) {
             var ray = projection.Ray(point);
-            float angle = Vector3.Dot(ray.Direction, direction);
-            float t = Vector3.Dot(start.Position - ray.Origin, direction) / angle;
-            var offset = ray.Origin + ray.Direction * t - start.Position;
+            float angle = Vector3.Dot(ray.Direction, axisDirection);
+            float t = Vector3.Dot(pivot - ray.Origin, axisDirection) / angle;
+            var offset = ray.Origin + ray.Direction * t - pivot;
             radial = Vector3.Normalize(offset);
             return MathF.Abs(angle) >= 0.12f && t > 0 && offset.LengthSquared() > 1e-9f && float.IsFinite(radial.X);
         }

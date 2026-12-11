@@ -57,6 +57,17 @@ internal sealed partial class EditorWindow {
             child.Name = name;
             child.Parent = parent.Instance;
             if (child.Parent != parent.Instance) throw new InvalidOperationException("The parent rejected the instance.");
+            history.Record("Add instance",
+                () => {
+                    child.Parent = null;
+                    RefreshAfterHistory();
+                    SetExplorerSelection([parent.Instance], parent.Instance);
+                },
+                () => {
+                    child.Parent = parent.Instance;
+                    RefreshAfterHistory();
+                    SetExplorerSelection([child], child);
+                });
             roots[0].Refresh();
             parent.IsExpanded = true;
             Explorer.SelectedItem = parent.Children.First(entry => entry.Instance == child);
