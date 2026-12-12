@@ -59,6 +59,10 @@
 - `RaycastResult` は `Instance`、ワールド座標の `Position`、外向きの単位法線 `Normal`、stud 単位の `Distance`、液面を示す `IsLiquid` を持つ。
 - `dotnet run -- examples/raycast/Raycast.rcbn` で検証用シーンを開く。矢印キーで照準を動かし、左クリックで画面中央に向けて発射する。Cube に当たると赤くなり、固体地形に当たると着弾点に穴があく。再起動すると初期状態に戻る。数値チェックは `dotnet run --project tests/SourceChecks/Recubin.SourceChecks.csproj -- --raycast` で実行する。
 
+## 音声
+
+- `Sound` は MiniAudio で再生する。親の階層に `Spatial` がある場合はそのワールド位置を使い、それ以外は2D音として再生する。`IsPlaying` は実際の再生中に true を返し、停止・再生終了後は false を返す。
+
 ## User、Humanoid、Camera
 
 - `CharacterMotor` は親の動的 `Cube` を `Up` に対して直立させ、歩行・空中・着地中の転倒を防ぐ。進行方向は接平面へ投影して保ち、衝突由来の角速度は物理更新ごとに除去する。NPC の描画部品は既存の `Model.PrimaryCube` に追従させる。

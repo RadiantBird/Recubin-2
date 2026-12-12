@@ -2,6 +2,20 @@ using System.Numerics;
 using Recubin;
 
 internal static class AudioChecks {
+    internal static void CheckFlac(string path) {
+        var app = new Application();
+        using var player = new AudioPlayer();
+        app.AudioPlayer = player;
+        var sound = new Sound { Parent = app, FilePath = Path.GetFullPath(path), Looped = true, Volume = 0 };
+        sound.Play();
+        Require(sound.IsPlaying, "FLAC playback started");
+        Thread.Sleep(250);
+        player.Update(new Camera());
+        Require(sound.IsPlaying, "FLAC playback continues");
+        sound.Stop();
+        Require(!sound.IsPlaying && !sound.Initialized, "FLAC playback stops and releases resources");
+        Console.WriteLine("FLAC playback, loop and stop checks passed.");
+    }
     internal static void Run() {
         string directory = Directory.CreateTempSubdirectory("recubin-audio-").FullName;
         string wave = Path.Combine(directory, "tone.wav");

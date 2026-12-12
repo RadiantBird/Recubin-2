@@ -13,6 +13,8 @@ public sealed class Sound : Resource {
     internal AudioPlayer? Player;
     internal bool Initialized;
 
+    public bool IsPlaying => Initialized && MiniAudio.SoundIsPlaying(in Native) != 0;
+
     public float Volume {
         get => volume;
         set {
