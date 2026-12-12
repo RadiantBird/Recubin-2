@@ -38,6 +38,7 @@ internal sealed partial class EditorWindow : Window {
         Explorer.ItemsSource = roots;
         Viewport.ForceCpu = forceCpu;
         Viewport.StatusChanged += text => ViewportStatus.Text = text;
+        Viewport.FpsChanged += text => ViewportFps.Text = text;
         Viewport.TemplateRequested += CreateTemplateScene;
         Viewport.GuiSelected += selected => {
             if (FindEntry(selected) is { } entry) Explorer.SelectedItem = entry;

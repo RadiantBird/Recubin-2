@@ -29,6 +29,9 @@ internal sealed class SceneViewport : Grid, IDisposable {
     };
     private readonly DispatcherTimer timer;
     private readonly DispatcherTimer inputTimer;
+    private readonly DispatcherTimer fpsTimer;
+    private long fpsStart;
+    private int completedFrames;
     private readonly HashSet<PhysicalKey> heldKeys = new();
     private readonly HashSet<PhysicalKey> rollKeys = new();
     private Instance[] selection = [];
@@ -52,6 +55,7 @@ internal sealed class SceneViewport : Grid, IDisposable {
 
     internal bool ForceCpu { get; set; }
     internal event Action<string>? StatusChanged;
+    internal event Action<string>? FpsChanged;
     internal event Action? TransformCommitted;
     internal event Action<SpatialTransformSnapshot, SpatialTransformSnapshot>? SpatialTransformCommitted;
     internal event Action<GuiObject>? GuiSelected;
@@ -98,6 +102,14 @@ internal sealed class SceneViewport : Grid, IDisposable {
         timer.Tick += (_, _) => UpdateFrame();
         inputTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
         inputTimer.Tick += (_, _) => UpdateCameraInput();
+        fpsTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        fpsTimer.Tick += (_, _) => {
+            long now = Stopwatch.GetTimestamp();
+            double elapsed = Stopwatch.GetElapsedTime(fpsStart, now).TotalSeconds;
+            FpsChanged?.Invoke(completedFrames == 0 ? "Viewport: idle" : $"Viewport: {completedFrames / elapsed:F1} FPS");
+            completedFrames = 0;
+            fpsStart = now;
+        };
         SizeChanged += (_, _) => {
             CancelGizmo();
             RequestFrame();
@@ -109,6 +121,10 @@ internal sealed class SceneViewport : Grid, IDisposable {
         SetGizmoTarget(null);
         ClearInput();
         workspace = scene;
+        completedFrames = 0;
+        fpsStart = Stopwatch.GetTimestamp();
+        if (scene == null) { fpsTimer.Stop(); FpsChanged?.Invoke("Viewport: —"); }
+        else fpsTimer.Start();
         gui.SetScene(scene?.Parent ?? scene);
         cameraUser = user;
         camera = user.Camera;
@@ -493,6 +509,7 @@ internal sealed class SceneViewport : Grid, IDisposable {
     }
 
     private void GpuFrameReady() {
+        completedFrames++;
         if (gpuReady) return;
         gpuReady = true;
         message.IsVisible = false;
@@ -572,6 +589,7 @@ internal sealed class SceneViewport : Grid, IDisposable {
                 }
             }
         }
+        completedFrames++;
         image.Source = bitmap;
         image.InvalidateVisual();
         if (!ReferenceEquals(old, bitmap)) old?.Dispose();
@@ -608,6 +626,7 @@ internal sealed class SceneViewport : Grid, IDisposable {
     public void Dispose() {
         CancelGizmo();
         ClearInput();
+        fpsTimer.Stop();
         cameraUser = null;
         workspace = null;
         StopRendering();

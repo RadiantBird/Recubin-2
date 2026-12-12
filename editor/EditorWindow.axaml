@@ -94,6 +94,7 @@
         <TextBlock x:Name="DocumentName" Grid.Column="1" Text="No scene" TextTrimming="CharacterEllipsis"
                    VerticalAlignment="Center" FontWeight="SemiBold" />
         <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+          <TextBlock x:Name="ViewportFps" Text="Viewport: —" VerticalAlignment="Center" Margin="0,0,8,0" ToolTip.Tip="Completed viewport updates per second; idle when unchanged" />
           <Button x:Name="DockLeftButton" Click="DockLeftClicked" Content="Dock Left" />
           <Button x:Name="DockRightButton" Click="DockRightClicked" Content="Dock Right" />
           <Button x:Name="TabsButton" Click="TabsClicked" Content="Tabs" />

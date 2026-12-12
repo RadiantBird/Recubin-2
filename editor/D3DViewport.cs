@@ -24,9 +24,14 @@ internal sealed class D3DViewport : Control, IDisposable {
     private ICompositionGpuInterop? interop;
     private ID3D11Device? device;
     private ID3D11DeviceContext? context;
-    private ID3D11Texture2D? texture;
-    private IDXGIKeyedMutex? mutex;
-    private ICompositionImportedGpuImage? imported;
+    private sealed class FrameSlot {
+        internal ID3D11Texture2D? Texture;
+        internal IDXGIKeyedMutex? Mutex;
+        internal ICompositionImportedGpuImage? Imported;
+        internal Task Pending = Task.CompletedTask;
+    }
+    private readonly FrameSlot[] slots = [new(), new()];
+    private int nextSlot;
     private PixelSize textureSize;
     private bool requested;
     private bool drawing;
@@ -79,18 +84,29 @@ internal sealed class D3DViewport : Control, IDisposable {
                 double scale = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1;
                 var size = new PixelSize(Math.Max(1, (int)(Bounds.Width * scale)), Math.Max(1, (int)(Bounds.Height * scale)));
                 visual!.Size = new Vector(Bounds.Width, Bounds.Height);
-                if (texture == null || size != textureSize) await CreateTextureAsync(size);
+                if (slots[0].Texture == null || size != textureSize) await CreateTexturesAsync(size);
                 if (disposed || !Active) return;
 
-                DrawFrame(size);
-                var update = surface!.UpdateWithKeyedMutexAsync(imported!, CompositionKey, RenderKey);
-                // Invalidate overlays before Avalonia commits this texture update.
-                FrameSubmitting?.Invoke();
-                await update;
-                if (!disposed) {
-                    requested |= renderer!.TerrainUploadPending;
-                    FrameReady?.Invoke();
+                var slot = slots[nextSlot];
+                if (!slot.Pending.IsCompleted) {
+                    var other = slots[1 - nextSlot];
+                    if (other.Pending.IsCompleted) slot = other;
+                    else {
+                        await Task.WhenAny(slot.Pending, other.Pending);
+                        if (disposed || !Active) return;
+                        slot = slot.Pending.IsCompleted ? slot : other;
+                    }
                 }
+                await slot.Pending;
+                if (failed || disposed || !Active) return;
+                nextSlot = ReferenceEquals(slot, slots[0]) ? 1 : 0;
+                DrawFrame(slot, size);
+                var update = surface!.UpdateWithKeyedMutexAsync(slot.Imported!, CompositionKey, RenderKey);
+                FrameSubmitting?.Invoke();
+                // The compositor may still be reading the other slot. Reuse each slot
+                // only after its own update completes and releases the keyed mutex.
+                slot.Pending = CompleteUpdateAsync(update);
+                requested |= renderer!.TerrainUploadPending;
             }
         }
         catch (Exception ex) {
@@ -102,6 +118,19 @@ internal sealed class D3DViewport : Control, IDisposable {
         finally {
             drawing = false;
             if (disposed) await ReleasePresentationAsync();
+        }
+    }
+
+    private async Task CompleteUpdateAsync(Task update) {
+        try {
+            await update;
+            if (!disposed) FrameReady?.Invoke();
+        }
+        catch (Exception ex) {
+            if (!disposed && !failed) {
+                failed = true;
+                Failed?.Invoke(ex.Message);
+            }
         }
     }
 
@@ -131,37 +160,40 @@ internal sealed class D3DViewport : Control, IDisposable {
         interop = gpuInterop;
     }
 
-    private async Task CreateTextureAsync(PixelSize size) {
+    private async Task CreateTexturesAsync(PixelSize size) {
         await ReleaseTextureAsync();
         if (disposed) return;
-        texture = device!.CreateTexture2D(new Texture2DDescription {
-            Width = (uint)size.Width,
-            Height = (uint)size.Height,
-            MipLevels = 1,
-            ArraySize = 1,
-            Format = Format.R8G8B8A8_UNorm,
-            SampleDescription = new SampleDescription(1, 0),
-            Usage = ResourceUsage.Default,
-            BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource,
-            MiscFlags = ResourceOptionFlags.SharedKeyedMutex
-        });
-        mutex = texture.QueryInterface<IDXGIKeyedMutex>();
-        using var resource = texture.QueryInterface<IDXGIResource>();
-        imported = interop!.ImportImage(new PlatformHandle(resource.SharedHandle, SharedHandleType),
-            new PlatformGraphicsExternalImageProperties {
-                Width = size.Width,
-                Height = size.Height,
-                Format = PlatformGraphicsExternalImageFormat.R8G8B8A8UNorm,
-                TopLeftOrigin = true
+        foreach (var slot in slots) {
+            slot.Texture = device!.CreateTexture2D(new Texture2DDescription {
+                Width = (uint)size.Width,
+                Height = (uint)size.Height,
+                MipLevels = 1,
+                ArraySize = 1,
+                Format = Format.R8G8B8A8_UNorm,
+                SampleDescription = new SampleDescription(1, 0),
+                Usage = ResourceUsage.Default,
+                BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource,
+                MiscFlags = ResourceOptionFlags.SharedKeyedMutex
             });
-        await imported.ImportCompleted;
+            slot.Mutex = slot.Texture.QueryInterface<IDXGIKeyedMutex>();
+            using var resource = slot.Texture.QueryInterface<IDXGIResource>();
+            slot.Imported = interop!.ImportImage(new PlatformHandle(resource.SharedHandle, SharedHandleType),
+                new PlatformGraphicsExternalImageProperties {
+                    Width = size.Width,
+                    Height = size.Height,
+                    Format = PlatformGraphicsExternalImageFormat.R8G8B8A8UNorm,
+                    TopLeftOrigin = true
+                });
+            await slot.Imported.ImportCompleted;
+            if (disposed) return;
+        }
         textureSize = size;
     }
 
-    private unsafe void DrawFrame(PixelSize size) {
+    private unsafe void DrawFrame(FrameSlot slot, PixelSize size) {
         // IDXGIKeyedMutex::AcquireSync is slot 8 after IDXGIDeviceSubObject.
         // Vortice's void wrapper does not expose WAIT_TIMEOUT or WAIT_ABANDONED.
-        nint handle = mutex!.NativePointer;
+        nint handle = slot.Mutex!.NativePointer;
         var acquireSync = (delegate* unmanaged[Stdcall]<nint, ulong, uint, int>)(*(nint**)handle)[8];
         int result = acquireSync(handle, RenderKey, 0);
         if (result != 0) {
@@ -169,12 +201,12 @@ internal sealed class D3DViewport : Control, IDisposable {
         }
         bool rendered = false;
         try {
-            renderer!.RenderToSharedTexture((nuint)texture!.NativePointer, size.Width, size.Height);
+            renderer!.RenderToSharedTexture((nuint)slot.Texture!.NativePointer, size.Width, size.Height);
             context!.Flush();
             rendered = true;
         }
         finally {
-            mutex.ReleaseSync(rendered ? CompositionKey : RenderKey);
+            slot.Mutex.ReleaseSync(rendered ? CompositionKey : RenderKey);
         }
     }
 
@@ -189,16 +221,24 @@ internal sealed class D3DViewport : Control, IDisposable {
     }
 
     private async Task ReleaseTextureAsync() {
-        try {
-            if (imported != null) await imported.DisposeAsync();
+        Exception? failure = null;
+        foreach (var slot in slots) {
+            try {
+                await slot.Pending;
+                if (slot.Imported != null) await slot.Imported.DisposeAsync();
+            }
+            catch (Exception ex) {
+                failure ??= ex;
+            }
+            finally {
+                slot.Imported = null;
+                slot.Mutex?.Dispose();
+                slot.Mutex = null;
+                slot.Texture?.Dispose();
+                slot.Texture = null;
+            }
         }
-        finally {
-            imported = null;
-            mutex?.Dispose();
-            mutex = null;
-            texture?.Dispose();
-            texture = null;
-        }
+        if (failure != null) throw failure;
     }
 
     private async Task ReleasePresentationAsync() {
