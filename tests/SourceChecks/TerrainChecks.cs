@@ -299,10 +299,12 @@ internal static class TerrainChecks {
             Require(terrain.TryGetUserData<Marker>(default,Schema,out var value) && value==marker,"prior value survives serialization failure");
 
             for (int i=0;i<TerrainStore.CacheLimit+10;i++) {
-                terrain.SetVoxel(new(32+i*16,10,90),new(0.6f,TerrainMaterial.Rock,RockColor));
+                terrain.SetVoxel(new(32+i*16,10,90),new Voxel(0.6f,TerrainMaterial.Rock,RockColor) { UserData = i == 0 ? (ushort)43210 : (ushort)0 });
             }
             Require(terrain.CachedChunks <= TerrainStore.CacheLimit,"bounded chunk cache");
             Require(terrain.GetVoxel(new(32,10,90)).Density==0.6f,"dirty eviction reloads from staging");
+            Require(terrain.ExportChunkOverrideAt(new(32,10,90)).Data[0,10,10].UserData == 43210,
+                "dirty eviction preserves voxel user data in exported overrides");
             Require(terrain.MeshCandidates(Box(0,0,0,0,0,0),true,false).SetEquals(new[]{default(VoxelCoord)}),"indexed local query");
             Throws<InvalidOperationException>(() => terrain.FilePath = path + ".other");
             terrain.Save();
@@ -314,6 +316,7 @@ internal static class TerrainChecks {
             terrain.DiscardChanges();
             Require(terrain.TryGetUserData<Marker>(default,Schema,out value) && value==marker,"saved JSON reload");
             Require(terrain.GetVoxel(new(32,10,90)).Density==0.6f,"saved evicted chunk reload");
+            Require(terrain.GetVoxel(new(32,10,90)).UserData == 43210, "saved voxel user data reloads");
             Require(terrain.RemoveUserData(default) && !terrain.RemoveUserData(default),"delete sparse data");
             terrain.Save();
             terrain.DiscardChanges();

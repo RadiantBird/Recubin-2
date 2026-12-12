@@ -21,7 +21,7 @@ internal sealed class TerrainRaycastIndex {
             bounds[i] = new(Vector3.Min(a, Vector3.Min(b, c)), Vector3.Max(a, Vector3.Max(b, c)), offset);
         }
         var nodes = new List<Node> { default };
-        Build(0, 0, bounds.Length);
+        if (bounds.Length != 0) Build(0, 0, bounds.Length);
         Nodes = nodes.ToArray();
         Triangles = Array.ConvertAll(bounds, triangle => triangle.Offset);
 
@@ -40,13 +40,20 @@ internal sealed class TerrainRaycastIndex {
             Vector3 extent = maximum - minimum;
             var axis = extent.X >= extent.Y && extent.X >= extent.Z ? Vector3.UnitX
                 : extent.Y >= extent.Z ? Vector3.UnitY : Vector3.UnitZ;
-            Array.Sort(bounds, start, count, Comparer<TriangleBounds>.Create((a, b) =>
-                Vector3.Dot(a.Center, axis).CompareTo(Vector3.Dot(b.Center, axis))));
+            float middle = Vector3.Dot((minimum + maximum) * 0.5f, axis);
+            int split = start;
+            for (int i = start; i < start + count; i++) {
+                if (Vector3.Dot(bounds[i].Center, axis) >= middle) continue;
+                (bounds[split], bounds[i]) = (bounds[i], bounds[split]);
+                split++;
+            }
             int children = nodes.Count;
             nodes.Add(default);
             nodes.Add(default);
             nodes[node] = new(minimum - margin, maximum + margin, children, 0);
-            int left = count / 2;
+            int left = split - start;
+            // Degenerate or very uneven partitions still shrink on every level.
+            if (left < count / 8 || left > count - count / 8 || left == 0 || left == count) left = count / 2;
             Build(children, start, left);
             Build(children + 1, start + left, count - left);
         }

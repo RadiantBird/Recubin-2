@@ -460,6 +460,9 @@ internal sealed class TerrainStore : IDisposable {
                 writer.Write((ushort)cell.Fluid);
                 writer.Write(cell.Amount);
             }
+            if (chunk.Cells.Any(cell => cell.UserData != 0)) {
+                foreach (var cell in chunk.Cells) writer.Write(cell.UserData);
+            }
         }
         using var stream = new MemoryStream();
         using (var compressed = new BrotliStream(stream, CompressionLevel.Fastest, leaveOpen: true)) {
@@ -473,13 +476,20 @@ internal sealed class TerrainStore : IDisposable {
         using var compressed = new BrotliStream(new MemoryStream(data, writable: false), CompressionMode.Decompress);
         var bytes = new byte[CellBytes * TerrainChunk.CellCount];
         compressed.ReadExactly(bytes);
-        if (compressed.ReadByte() >= 0) throw new InvalidDataException("Invalid terrain chunk size.");
         using var reader = new BinaryReader(new MemoryStream(bytes, writable: false));
         var chunk = new TerrainChunk();
         for (int i = 0; i < chunk.Cells.Length; i++) {
             chunk.Cells[i] = new(reader.ReadSingle(), (TerrainMaterial)reader.ReadUInt16(),
                 new(reader.ReadSingle(),reader.ReadSingle(),reader.ReadSingle()),
                 (FluidType)reader.ReadUInt16(),reader.ReadUInt16());
+        }
+        int first = compressed.ReadByte();
+        if (first >= 0) {
+            using var userData = new BinaryReader(compressed, System.Text.Encoding.UTF8, leaveOpen: true);
+            chunk.Cells[0] = chunk.Cells[0] with { UserData = (ushort)(first | userData.ReadByte() << 8) };
+            for (int i = 1; i < chunk.Cells.Length; i++)
+                chunk.Cells[i] = chunk.Cells[i] with { UserData = userData.ReadUInt16() };
+            if (compressed.ReadByte() >= 0) throw new InvalidDataException("Invalid terrain chunk size.");
         }
         return chunk;
     }

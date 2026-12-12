@@ -190,6 +190,7 @@ internal partial class PhysicsEngine : Service, IDisposable {
         }
         groundedBrakes.Clear();
         using (TerrainProfile.Measure("physics_simulation")) simulation.Timestep(deltaTime);
+        foreach (var motor in characterMotors) KeepCharacterUpright(motor);
         foreach (var (handle, position, up) in heldPositions) {
             var body = simulation.Bodies[handle];
             Vector3 displacement = body.Pose.Position - position;
@@ -270,7 +271,7 @@ internal partial class PhysicsEngine : Service, IDisposable {
         }
         up = Vector3.Normalize(up);
         var body = simulation.Bodies[entry.Body];
-        ConstrainAngularVelocity(cube, up);
+        KeepCharacterUpright(motor);
         float verticalSpeed = Vector3.Dot(body.Velocity.Linear, up);
         if (verticalSpeed > 0.08f) {
             motor.Grounded = false;
@@ -298,6 +299,28 @@ internal partial class PhysicsEngine : Service, IDisposable {
             return;
         }
         SteerCharacter(cube, up, velocity, deltaTime);
+    }
+
+    private void KeepCharacterUpright(CharacterMotor motor) {
+        Vector3 up = motor.Up;
+        float length = up.LengthSquared();
+        if (motor.Parent is not Cube cube || !bodies.TryGetValue(cube, out var entry) || entry.Anchored ||
+            !float.IsFinite(length) || length < 1e-8f) return;
+        up = Vector3.Normalize(up);
+        var body = simulation.Bodies[entry.Body];
+        var pose = body.Pose;
+        Vector3 forward = Vector3.Transform(-Vector3.UnitZ, pose.Orientation);
+        forward -= up * Vector3.Dot(forward, up);
+        if (forward.LengthSquared() < 1e-6f) {
+            Vector3 axis = MathF.Abs(up.Z) < 0.9f ? Vector3.UnitZ : Vector3.UnitX;
+            forward = Vector3.Cross(up, axis);
+        }
+        Quaternion rotation = Quaternion.CreateFromRotationMatrix(
+            Matrix4x4.CreateWorld(Vector3.Zero, Vector3.Normalize(forward), up));
+        Vector3 origin = pose.Position - Vector3.Transform(entry.Center, pose.Orientation);
+        body.Pose = new RigidPose(origin + Vector3.Transform(entry.Center, rotation), rotation);
+        body.Velocity.Angular = Vector3.Zero;
+        cube.WorldCFrame = new CFrame(origin * StudsPerMeter, rotation);
     }
 
     internal void BrakeCharacterOnGround(Cube cube, Vector3 up) {

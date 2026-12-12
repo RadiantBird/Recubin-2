@@ -349,7 +349,7 @@ public sealed partial class SmoothTerrain : Resource {
             fluidBounds is not { } bounds || !bounds.Contains(coordinate))) {
             throw new InvalidOperationException("Liquid requires an empty cell inside the configured fluid bounds.");
         }
-        return new(value.Density, value.Material, value.Color, amount == 0 ? FluidType.None : value.FluidType, amount);
+        return new(value.Density, value.Material, value.Color, amount == 0 ? FluidType.None : value.FluidType, amount, value.UserData);
     }
 
     private static void ValidateVector(Vector3 value) {

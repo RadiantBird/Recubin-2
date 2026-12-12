@@ -30,18 +30,22 @@ public readonly record struct VoxelBounds {
     internal VoxelBounds ChunkBounds => new(TerrainChunk.Key(Min), TerrainChunk.Key(Max));
 }
 
-public enum TerrainMaterial : ushort { None, Rock, Soil, Concrete }
+public enum TerrainMaterial : ushort {
+    None = 0, Rock = 1, Soil = 2, Concrete = 3,
+    Neon = 14
+}
 public enum FluidType : ushort { None, Water }
 
 public readonly record struct Voxel(float Density, TerrainMaterial Material, Color3 Color,
     FluidType FluidType = FluidType.None, float FluidLevel = 0) {
+    public ushort UserData { get; init; }
     public static Voxel Empty { get; } = new(-1, TerrainMaterial.None, default);
 }
 
 internal readonly record struct TerrainCell(float Density, TerrainMaterial Material, Color3 Color,
-    FluidType Fluid, ushort Amount) {
+    FluidType Fluid, ushort Amount, ushort UserData = 0) {
     internal static TerrainCell Empty { get; } = new(-1, TerrainMaterial.None, default, FluidType.None, 0);
-    internal Voxel Value => new(Density, Material, Color, Fluid, Amount / (float)ushort.MaxValue);
+    internal Voxel Value => new Voxel(Density, Material, Color, Fluid, Amount / (float)ushort.MaxValue) { UserData = UserData };
 }
 
 internal sealed class TerrainChunk {
@@ -76,7 +80,7 @@ internal sealed class TerrainChunk {
                     halo |= FluidHalo(i);
                 }
                 solid |= cell.Density > 0;
-                dryData |= cell.Density != -1 || cell.Material != TerrainMaterial.None ||
+                dryData |= cell.Density != -1 || cell.Material != TerrainMaterial.None || cell.UserData != 0 ||
                     cell.Color.R != 0 || cell.Color.G != 0 || cell.Color.B != 0;
             }
             var value = new FluidOccupancy(wet, solid, dryData, halo);
